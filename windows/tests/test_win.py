@@ -10,7 +10,7 @@ Active Connections
   Proto  Local Address          Foreign Address        State           PID
   TCP    0.0.0.0:135            0.0.0.0:0              LISTENING       1234
   TCP    127.0.0.1:42000        0.0.0.0:0              LISTENING       5678
-  TCP    192.168.0.80:3389      192.168.0.1:50000      ESTABLISHED     999
+  TCP    10.0.0.80:3389      10.0.0.1:50000      ESTABLISHED     999
   UDP    0.0.0.0:5353           *:*                                    2222
   TCP    [::]:445               [::]:0                 LISTENING       4
 """

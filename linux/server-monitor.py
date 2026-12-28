@@ -76,7 +76,7 @@ except ImportError:  # Python < 3.9
     ZoneInfo = None
 
 SCRIPT_PATH = Path(__file__).resolve()
-APP_VERSION = 'v0.62.1'  # sincronizado com o arquivo VERSION do repositório (install.sh confere)
+APP_VERSION = 'v0.62.2'  # sincronizado com o arquivo VERSION do repositório (install.sh confere)
 TOOL_NAME = SCRIPT_PATH.stem
 TOOL_DIR_NAME = 'server-monitor'
 ENV_CONFIG_DIR = 'SERVER_MONITOR_CONFIG_DIR'
@@ -308,7 +308,7 @@ TEMPLATE = r'''{
     "Custom": {
       "enabled": false,
       "items": [
-        # { "name": "gateway", "type": "ping", "target": "192.168.0.1", "timeout_seconds": 1 }
+        # { "name": "gateway", "type": "ping", "target": "10.0.0.1", "timeout_seconds": 1 }
         # { "name": "app.conf", "type": "path", "target": "/etc/app/app.conf" }
         # { "name": "gpu", "type": "command",
         #   "target": "nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits",
@@ -4618,8 +4618,8 @@ def migrate_legacy(old: dict, args) -> tuple:
         {'name': 'AdGuard HTTP (22513)', 'url': 'http://127.0.0.1:22513/', 'ok_codes': [200, 301, 302],
          'skip_unless_active': 'AdGuardHome.service', 'enabled': False},
         {'name': 'GPT placeholder', 'url': 'https://gpt.stationunreal.com.br/', 'ok_codes': [200], 'enabled': False}]
-    checks['UFW'] = {'enabled': False, 'expected_rules': ['22/tcp ALLOW 192.168.0.0/24', '22513/tcp LIMIT 192.168.0.0/24',
-                                                           '22526/tcp ALLOW 192.168.0.0/24']}
+    checks['UFW'] = {'enabled': False, 'expected_rules': ['22/tcp ALLOW 10.0.0.0/24', '22513/tcp LIMIT 10.0.0.0/24',
+                                                           '22526/tcp ALLOW 10.0.0.0/24']}
     print('aviso: checks fixos do script antigo (HTTP AdGuard/GPT, unidades systemd, UFW) migraram DESATIVADOS; '
           'ative os que fazem sentido nesta máquina', file=sys.stderr)
     if targets:

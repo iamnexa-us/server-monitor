@@ -78,7 +78,7 @@ Encontrou um problema de segurança? Reporte em privacidade para
   kept on the machine.
 - SHA-256 is verified against the `SHA256SUMS` of the **same** source: it
   protects against corruption and broken builds, not against a compromised
-  repository (the internal Gitea is plain HTTP on the LAN). For that, compare the source's `SHA256SUMS` with a second, trusted copy — inside a trusted clone:
+  repository (the source is fetched over HTTPS from GitHub). For that, compare the source's `SHA256SUMS` with a second, trusted copy — inside a trusted clone:
   `curl -fsSL <URL>/SHA256SUMS | diff - SHA256SUMS && echo confere`. Equal files mean a trustworthy
   program, because the installer only installs what matches that file.
 
@@ -102,7 +102,7 @@ Em português:
   `--rollback` não baixa nada: só compila e roda o `selftest` de um backup guardado na
   própria máquina.
 - SHA-256 é conferido contra o `SHA256SUMS` da **mesma** fonte: protege contra
-  corrupção e build quebrado, não contra repositório comprometido (o Gitea interno
+  corrupção e build quebrado, não contra repositório comprometido (a fonte HTTPS
   é HTTP puro na LAN). Para isso, compare o `SHA256SUMS` da fonte com uma segunda cópia confiável — dentro de um clone confiável:
   `curl -fsSL <URL>/SHA256SUMS | diff - SHA256SUMS && echo confere`. Arquivos iguais significam
   programa confiável, porque o instalador só instala o que bate com esse arquivo.

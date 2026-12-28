@@ -3,8 +3,8 @@
 #              (settings.json + tokens.json). Instala/atualiza o programa, cria a configuração a partir
 #              do modelo quando ela ainda não existe e registra o timer systemd.
 #
-# Uso em uma linha (Gitea do laboratório):
-#   curl -fsSL http://192.168.0.55:3000/Marco/server-monitor/raw/branch/main/install.sh | sudo bash
+# Uso em uma linha (GitHub):
+#   curl -fsSL https://raw.githubusercontent.com/iamnexa-us/server-monitor/main/install.sh | sudo bash
 # Ou a partir de um clone: sudo bash install.sh
 # Com um espelho preferido (gravado para o --update depois de passar na conferência):
 #   curl -fsSL <endereço do espelho>/install.sh | sudo bash -s -- --source <endereço do espelho>
@@ -28,7 +28,7 @@
 #   padrão), SM_SKIP_UNIT=1 (não registra o timer), SERVER_MONITOR_CONFIG_DIR. Sob sudo, SM_REPO, SM_SKIP_UNIT e TMPDIR são ignorados, e SM_ROOT é recusado.
 set -u
 
-DEFAULT_REPO="${SM_REPO:-http://192.168.0.55:3000/Marco/server-monitor/raw/branch/main}"
+DEFAULT_REPO="${SM_REPO:-https://raw.githubusercontent.com/iamnexa-us/server-monitor/main/linux}"
 ROOT="${SM_ROOT:-}"
 if [ -n "$ROOT" ] && { [ "$(id -u)" = 0 ] || [ -n "${SUDO_UID:-}" ]; }; then
   echo "[ERRO]  SM_ROOT é só para testes sem privilégio: rode como usuário comum, nunca com sudo/root" >&2; exit 1

@@ -1,6 +1,6 @@
 # server-monitor — monitor de saúde dirigido por JSON (IamNexa)
 
-[English](README.md) | **Português** · Versão: veja [VERSION](VERSION) · Espelho interno: `http://192.168.0.55:3000/Marco/server-monitor`
+[English](README.md) | **Português** · Versão: veja [VERSION](VERSION)
 
 Um monitor de saúde leve para servidores Linux, disparado por um timer do
 systemd. **Nada de uma máquina fica no código**: todo comportamento vem do
@@ -11,10 +11,12 @@ frota; só os dois arquivos JSON mudam.
 ## Instalar / atualizar (uma linha, idempotente)
 
 ```bash
-curl -fsSL http://192.168.0.55:3000/Marco/server-monitor/raw/branch/main/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/iamnexa-us/server-monitor/main/install.sh | sudo bash
+# Windows (PowerShell):
+# iwr -useb https://raw.githubusercontent.com/iamnexa-us/server-monitor/main/install.ps1 | iex
 # ou a partir de um clone (os arquivos locais são um candidato: a fonte gravada e o repositório
 # padrão ainda são consultados e vence a versão mais nova; offline usa o clone e avisa):
-git clone http://192.168.0.55:3000/Marco/server-monitor.git && sudo bash server-monitor/install.sh
+git clone https://github.com/iamnexa-us/server-monitor.git && sudo bash server-monitor/install.sh
 ```
 
 Rode de novo quando quiser: com a mesma versão não muda nada e responde
@@ -49,7 +51,7 @@ rode o instalador com `sudo` a partir do shell desse usuário, não de um shell 
 O que o instalador faz, nesta ordem:
 
 1. Localiza o programa (`server-monitor.py`): ao lado do instalador (quando o instalador é um
-   arquivo de um clone; lido de um pipe, o diretório corrente não conta) ou baixado do Gitea ou de
+   arquivo de um clone; lido de um pipe, o diretório corrente não conta) ou baixado do GitHub ou de
    um `--source`, **conferido por SHA-256** contra o `SHA256SUMS` da mesma fonte. Só fica gravada para
    o `--update` uma fonte que passou nessa conferência.
 2. Compila e roda o `selftest` interno **antes** de tocar no que está
@@ -400,7 +402,7 @@ por **aquela** configuração e diz quais não tocou.
 Veja [SECURITY.md](SECURITY.md). Resumo: credenciais só no `tokens.json`
 (0600); `show` mascara tudo; o instalador confere SHA-256 e roda o selftest
 antes de substituir qualquer coisa. A linha única (`curl … | sudo bash`) roda antes de qualquer
-conferência e o Gitea interno é HTTP na LAN — os limites estão em [SECURITY.md](SECURITY.md); o `RestartLoops` só conta mensagens
+conferência e a fonte é HTTPS do GitHub — os limites estão em [SECURITY.md](SECURITY.md); o `RestartLoops` só conta mensagens
 escritas pelo PID 1 (systemd), então nenhum usuário local forja um loop de
 restart.
 
@@ -409,13 +411,13 @@ restart.
 [MIT](LICENSE)
 
 
-## Porte Windows (win-0.2.0) — por Lucia
+## Porte Windows (win-0.2.1) — por Lucia
 
 Portabilidade Windows adicionada por **Lucia**. A edição Windows fica em `windows/`:
 
 - CLI: `server-monitor status|start|stop|restart|update|check|install|purge`
 - Shim `server-monitor.bat` no PATH do usuário via `install.ps1` (sem admin, idempotente, `-Purge` remove tudo)
 - Checks: disco, RAM, CPU, serviços, portas de escuta, GPU (nvidia-smi), uptime, eventos do Windows, processos duplicados/em loop de restart, HTTP
-- `update` consulta o Gitea da família / releases do GitHub e nunca rebaixa versão
+- `update` consulta o releases do GitHub e nunca rebaixa versão
 
 Instalar: rode `windows\install.ps1` e use `server-monitor status` de qualquer terminal.

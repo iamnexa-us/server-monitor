@@ -1,6 +1,6 @@
 # server-monitor — health monitor driven by JSON (IamNexa)
 
-**English** | [Português](README.pt-BR.md) · Version: see [VERSION](VERSION) · Internal mirror: `http://192.168.0.55:3000/Marco/server-monitor`
+**English** | [Português](README.pt-BR.md) · Version: see [VERSION](VERSION)
 
 A light health monitor for Linux servers, run by a systemd timer. **Nothing about
 a machine is hard-coded**: every behaviour comes from `settings.json`, every
@@ -10,10 +10,12 @@ program runs on every machine of the fleet; only the two JSON files differ.
 ## Install / update (one line, idempotent)
 
 ```bash
-curl -fsSL http://192.168.0.55:3000/Marco/server-monitor/raw/branch/main/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/iamnexa-us/server-monitor/main/install.sh | sudo bash
+# Windows (PowerShell):
+# iwr -useb https://raw.githubusercontent.com/iamnexa-us/server-monitor/main/install.ps1 | iex
 # or from a clone (the local files are one candidate: the recorded source and the default
 # repository are still consulted and the newest version wins; offline it uses the clone and says so):
-git clone http://192.168.0.55:3000/Marco/server-monitor.git && sudo bash server-monitor/install.sh
+git clone https://github.com/iamnexa-us/server-monitor.git && sudo bash server-monitor/install.sh
 ```
 
 Run it again at any time: with the same version it changes nothing and reports
@@ -51,7 +53,7 @@ What the installer does, in order:
 
 1. Finds the program (`server-monitor.py`): beside the installer (when the installer
    is a file inside a clone; read from a pipe, the current directory does not count),
-   or downloaded from the Gitea or a `--source`, **verified by SHA-256** against the
+   or downloaded from GitHub or a `--source`, **verified by SHA-256** against the
    `SHA256SUMS` of that same source. Only a source that passed that check is recorded
    for `--update`.
 2. Compiles it and runs its internal `selftest` **before** touching what is
@@ -407,7 +409,7 @@ ones it left untouched.
 See [SECURITY.md](SECURITY.md). Short version: credentials live only in
 `tokens.json` (0600); `show` masks them; the installer verifies SHA-256 and
 runs the selftest before replacing anything. The one-liner (`curl … | sudo bash`)
-runs before any verification and the internal Gitea is plain HTTP on the LAN —
+runs before any verification and the source is fetched over HTTPS from GitHub —
 see the limits in [SECURITY.md](SECURITY.md); `RestartLoops` only counts
 messages written by PID 1 (systemd), so no local user can forge a restart
 loop.
@@ -417,13 +419,13 @@ loop.
 [MIT](LICENSE)
 
 
-## Windows port (win-0.2.0) — by Lucia
+## Windows port (win-0.2.1) — by Lucia
 
 Windows portability added by **Lucia**. The Windows edition lives in `windows/`:
 
 - CLI: `server-monitor status|start|stop|restart|update|check|install|purge`
 - `server-monitor.bat` shim placed on the user PATH by `install.ps1` (no admin, idempotent, `-Purge` removes everything)
 - Checks: disk, RAM, CPU, services, listening ports, GPU (nvidia-smi), uptime, Windows events, duplicate/restart-loop processes, HTTP
-- `update` checks the family Gitea / GitHub releases and never downgrades
+- `update` checks the GitHub releases and never downgrades
 
 Install: run `windows\install.ps1`, then use `server-monitor status` from any terminal.

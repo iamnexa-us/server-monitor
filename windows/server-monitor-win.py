@@ -9,9 +9,9 @@ import argparse, ctypes, json, os, platform, re, shutil, subprocess, sys, time
 from pathlib import Path
 
 IS_WIN = platform.system() == "Windows"
-BASE_VERSION = "0.62.1"
-VERSION = f"win-0.2.0 (base v{BASE_VERSION})"
-GITEA = "http://192.168.0.55:3000/Marco/server-monitor"
+BASE_VERSION = "0.62.2"
+VERSION = f"win-0.2.1 (base v{BASE_VERSION})"
+GITHUB_API = "https://api.github.com/repos/iamnexa-us/server-monitor/releases"
 TASK = "server-monitor"
 
 def run_cmd(args, timeout=30):
@@ -238,7 +238,7 @@ def cmd_task(action):
     return 0 if rc == 0 else 1
 
 def extract_version(text):
-    """Versão de release JSON do Gitea ou do README (vX.Y.Z)."""
+    """Versão de release JSON do GitHub ou do README (vX.Y.Z)."""
     try:
         data = json.loads(text)
         items = data if isinstance(data, list) else [data]
@@ -259,8 +259,8 @@ def fetch(url, timeout=10):
         return r.read().decode("utf-8", "replace")
 
 def remote_version(fetcher=fetch):
-    for url in (GITEA.replace("/Marco/", "/api/v1/repos/Marco/") + "/releases?limit=1",
-                GITEA + "/raw/branch/main/README.md"):
+    for url in (GITHUB_API + "?per_page=1",
+                "https://raw.githubusercontent.com/iamnexa-us/server-monitor/main/README.md"):
         try:
             v = extract_version(fetcher(url))
             if v: return v, url
@@ -271,14 +271,14 @@ def remote_version(fetcher=fetch):
 def cmd_update(fetcher=fetch):
     v, src = remote_version(fetcher)
     if not v:
-        print(f"update: gitea da família inacessível ({GITEA}) — offline ou fora da LAN. "
+        print(f"update: GitHub inacessível — offline. "
               f"Versão local mantida: base v{BASE_VERSION}. Nada alterado.")
         return 3
     if ver_tuple(v) > ver_tuple(BASE_VERSION):
-        print(f"update: nova versão no gitea: v{v} (local base v{BASE_VERSION}, fonte {src}). "
+        print(f"update: nova versão no GitHub: v{v} (local base v{BASE_VERSION}, fonte {src}). "
               "Rode 'server-monitor install' após baixar o pacote novo; settings.json é preservado.")
         return 10
-    print(f"update: já está na versão atual (base v{BASE_VERSION}, gitea v{v}).")
+    print(f"update: já está na versão atual (base v{BASE_VERSION}, GitHub v{v}).")
     return 0
 
 def cmd_install(purge=False):
