@@ -78,7 +78,7 @@ except ImportError:  # Python < 3.9
     ZoneInfo = None
 
 SCRIPT_PATH = Path(__file__).resolve()
-APP_VERSION = 'v0.63.0'  # sincronizado com o arquivo VERSION do repositório (install.sh confere)
+APP_VERSION = 'v0.63.1'  # sincronizado com o arquivo VERSION do repositório (install.sh confere)
 # UM código para Windows/Linux/macOS: o núcleo é idêntico; só os adaptadores
 # (seção ADAPTADORES DE PLATAFORMA, no fim) conhecem o SO.
 OS_NAME = platform.system()  # 'Windows' | 'Linux' | 'Darwin'
@@ -2305,7 +2305,7 @@ class Monitor:
     # Cada método recebe a seção de settings.json e retorna lista de falhas.
     @register('SystemD')
     def check_systemd(self, section) -> list:
-        if not IS_LINUX:  # adaptador: mesma intenção, serviço do SO
+        if not IS_LINUX and not _SELFTEST_MODE:  # adaptador: mesma intenção, serviço do SO
             return _check_services(self, {'items': [
                 {'name': u.get('name'), 'enabled': u.get('enabled', True),
                  'expected': {'active': 'running', 'inactive': 'stopped'}.get(
@@ -2646,7 +2646,7 @@ class Monitor:
 
     @register('UFW')
     def check_ufw(self, section) -> list:
-        if not IS_LINUX:
+        if not IS_LINUX and not _SELFTEST_MODE:
             return []  # adaptador: ufw é Linux; Windows/macOS usam Ports/Services
         failures = []
         rc, out, err = self.cmd('ufw', ['status'], privileged=True)
@@ -2740,7 +2740,7 @@ class Monitor:
         failures = []
         excludes = [re.compile(str(p), re.IGNORECASE) for p in section.get('exclude_patterns', [])]
         excludes.append(re.compile(re.escape(SCRIPT_PATH.name), re.IGNORECASE))
-        if not IS_LINUX:  # adaptador: tasklist (Windows) / ps (macOS), contagem por nome
+        if not IS_LINUX and not _SELFTEST_MODE:  # adaptador: tasklist (Windows) / ps (macOS), contagem por nome
             if IS_WINDOWS:
                 rc, out, _ = self.cmd('tasklist', ['/fo', 'csv', '/nh'])
                 names = [line.split('","')[0].strip('"') for line in out.splitlines() if line.strip()] if rc == 0 else []
@@ -2769,7 +2769,7 @@ class Monitor:
         return failures
 
     def restart_events(self, section):
-        if not IS_LINUX:
+        if not IS_LINUX and not _SELFTEST_MODE:
             return [], ''  # adaptador: journal é Linux; Windows usa Events
         """Reinícios registrados pelo PID 1 no journal, dentro da janela mais longa da configuração
         (uma leitura só). Devolve ([(carimbo_em_microssegundos, nome, contador)], erro). Só leitura."""
@@ -2859,7 +2859,7 @@ class Monitor:
 
     @register('FailedUnits')
     def check_failed_units(self, section) -> list:
-        if not IS_LINUX:
+        if not IS_LINUX and not _SELFTEST_MODE:
             return []  # adaptador: unidades failed são systemd
         ignore = {str(u).strip().lower() for u in (section.get('ignore') or []) if str(u).strip()}
         ignore.discard('')
@@ -3535,7 +3535,7 @@ def pinned_home_user(cfg_owner, sudo_user):
     dono válido, o usuário do sudo; vazio = nenhum (fica a home do root)."""
     if cfg_owner not in (None, 0):
         try:
-            return pwd.getpwuid(cfg_owner).pw_name
+            return pwd.getpwuid(cfg_owner).pw_name if pwd else str(sudo_user or '').strip()
         except (KeyError, OSError):
             pass
     return str(sudo_user or '').strip()
@@ -3546,6 +3546,8 @@ def exemplo_dono_nao_root():
     configuração nos testes da fixação do "~" (peton quando existe, senão nobody; None = não há). Nunca o root: com ele
     o "~" não é fixado e o teste de root falhava em toda máquina sem o usuário "peton" — a frota inteira —, e o
     instalador, que roda o selftest do candidato, recusava instalar lá."""
+    if pwd is None:
+        return None
     for nome in ('peton', 'nobody'):
         try:
             entrada = pwd.getpwnam(nome)
@@ -3767,7 +3769,7 @@ def cmd_restarts(monitor) -> int:
 
 
 def cmd_install(monitor) -> int:
-    if not IS_LINUX:  # adaptador: schtasks oculto (Windows) / launchd (macOS)
+    if not IS_LINUX and not _SELFTEST_MODE:  # adaptador: schtasks oculto (Windows) / launchd (macOS)
         return install_platform(monitor)
     sd = monitor.config['systemd']
     unit_dir = expand_path(sd['unit_dir'])
@@ -3987,7 +3989,7 @@ def _end_pause(config_dir, raw, targets, systemctl) -> None:
 
 
 def cmd_uninstall(config_dir: Path, yes: bool = False) -> int:
-    if not IS_LINUX:  # adaptador: remove tarefa/LaunchAgent; settings/tokens ficam
+    if not IS_LINUX and not _SELFTEST_MODE:  # adaptador: remove tarefa/LaunchAgent; settings/tokens ficam
         try:
             monitor = Monitor(load_config(config_dir), config_dir)
         except Exception:
@@ -4253,7 +4255,7 @@ def cmd_validate(config_dir: Path) -> int:
 def timer_state_note(config) -> str:
     """Aviso quando o timer do monitor não está rodando em ciclo (desabilitado, mascarado, parado ou nunca
     instalado). Vazio = ok ou indeterminado."""
-    if not IS_LINUX:  # adaptador: estado do scheduler do SO
+    if not IS_LINUX and not _SELFTEST_MODE:  # adaptador: estado do scheduler do SO
         return ''
     base = (config.get('commands') or {}).get('systemctl') or 'systemctl'
     name = str((config.get('systemd') or {}).get('unit_name') or '').strip()
@@ -4366,7 +4368,7 @@ def timer_facts(monitor) -> dict:
 
 def cmd_status(config_dir: Path) -> int:
     """Situação do monitor, sem alterar nada. rc 0 = saudável; 1 = precisa de atenção; 2 = configuração inválida."""
-    if not IS_LINUX:  # adaptador
+    if not IS_LINUX and not _SELFTEST_MODE:  # adaptador
         return status_platform(config_dir)
     config, declared, _ = build_config(config_dir)
     errors, avisos = validate_config(config, config_dir / TOKENS_FILE, declared)
@@ -4427,7 +4429,7 @@ def cmd_pause(monitor, args) -> int:
     o registro descreve o estado REAL do timer: sem volta agendada vira pausa comum (timer desabilitado); se nem der
     para desabilitar, a pausa vale só até um reboot. Pausa nova cancela a volta de uma pausa anterior. Nada é tocado
     enquanto a validação não passar."""
-    if not IS_LINUX:  # adaptador: stop = desabilita a tarefa/LaunchAgent
+    if not IS_LINUX and not _SELFTEST_MODE:  # adaptador: stop = desabilita a tarefa/LaunchAgent
         return scheduler_control(monitor, 'stop', args)
     name = str(monitor.config['systemd'].get('unit_name') or '').strip()
     if not need_privilege(monitor, 'pause'):
@@ -4504,7 +4506,7 @@ def cmd_pause(monitor, args) -> int:
 def cmd_resume(monitor) -> int:
     """Religa o timer depois de um pause e cancela a volta automática, se houver. O registro da pausa só é fechado
     quando o timer realmente voltou."""
-    if not IS_LINUX:  # adaptador: start = habilita + dispara um ciclo
+    if not IS_LINUX and not _SELFTEST_MODE:  # adaptador: start = habilita + dispara um ciclo
         return scheduler_control(monitor, 'start')
     name = str(monitor.config['systemd'].get('unit_name') or '').strip()
     if not need_privilege(monitor, 'resume'):
@@ -4526,7 +4528,7 @@ def cmd_resume(monitor) -> int:
 def cmd_restart(monitor) -> int:
     """Dispara um ciclo agora (systemctl start no service). O service é Type=oneshot: o systemctl start
     espera o ciclo terminar; o `status` logo depois já mostra o resultado."""
-    if not IS_LINUX:  # adaptador: restart = um ciclo agora, em primeiro plano
+    if not IS_LINUX and not _SELFTEST_MODE:  # adaptador: restart = um ciclo agora, em primeiro plano
         return scheduler_control(monitor, 'restart')
     name = str(monitor.config['systemd'].get('unit_name') or '').strip()
     if not need_privilege(monitor, 'restart'):
@@ -6007,8 +6009,15 @@ def cmd_selftest() -> int:
         errors, _ = validate_config(get_defaults(), None, get_defaults())
         assert not errors, errors
 
+    linux_only = {'pin_sudo_user_env', 'dono_exemplo_sem_peton', 'pin_before_monitor',
+                  'heuristic_candidates', 'migrate_state_roundtrip', 'timer_notes',
+                  'unreadable_config_dir', 'uninstall_needs_registry', 'write_only_if_changed',
+                  'install_repeated_writes_nothing_and_respects_pause', 'record_prune_per_config'}
     failures = 0
     for fn in tests:
+        if not IS_LINUX and fn.__name__ in linux_only:
+            print(f'skip  {fn.__name__} (Linux/systemd)')
+            continue
         try:
             fn()
             print(f'ok    {fn.__name__}')

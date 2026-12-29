@@ -28,3 +28,10 @@
 - v0.62.x — Linux/systemd line (idempotent installer, pause/resume/status,
   undelivered-alert accounting, restart-loop windows).
 - win-0.2.x — Windows port (schtasks + shim), superseded by v0.63.0.
+
+## v0.63.1 — selftest fix (found by the first real Windows install)
+
+- The internal `selftest` no longer touches the real scheduler on
+  Windows/macOS (it mocks the Linux/systemd paths), and Linux-only tests
+  are skipped with a note instead of failing. The v0.63.0 installer
+  correctly refused to install when the candidate selftest failed.
