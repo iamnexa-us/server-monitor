@@ -78,7 +78,7 @@ except ImportError:  # Python < 3.9
     ZoneInfo = None
 
 SCRIPT_PATH = Path(__file__).resolve()
-APP_VERSION = 'v0.63.1'  # sincronizado com o arquivo VERSION do repositório (install.sh confere)
+APP_VERSION = 'v0.63.2'  # sincronizado com o arquivo VERSION do repositório (install.sh confere)
 # UM código para Windows/Linux/macOS: o núcleo é idêntico; só os adaptadores
 # (seção ADAPTADORES DE PLATAFORMA, no fim) conhecem o SO.
 OS_NAME = platform.system()  # 'Windows' | 'Linux' | 'Darwin'
@@ -503,14 +503,14 @@ def get_defaults() -> dict:
     global _DEFAULTS
     if _DEFAULTS is None:
         _DEFAULTS = json.loads(strip_jsonc(TEMPLATE))
-        if IS_WINDOWS:  # adaptador: caminhos e canais padrão do Windows
+        if IS_WINDOWS and not _SELFTEST_MODE:  # adaptador: caminhos e canais padrão do Windows
             _DEFAULTS['paths']['log_dir'] = '~/AppData/Local/server-monitor/logs'
             _DEFAULTS['metrics']['disk_path'] = 'C:\\'
             _DEFAULTS['checks']['Disk']['paths'] = ['C:\\']
             _DEFAULTS['checks']['Ports']['strict_listeners'] = False
             _DEFAULTS['telegram']['enabled'] = False
             _DEFAULTS['terminal_notify']['enabled'] = False
-        elif IS_MACOS:  # adaptador: caminhos e canais padrão do macOS
+        elif IS_MACOS and not _SELFTEST_MODE:  # adaptador: caminhos e canais padrão do macOS
             _DEFAULTS['paths']['log_dir'] = '~/Library/Logs/server-monitor'
             _DEFAULTS['checks']['Ports']['strict_listeners'] = False
             _DEFAULTS['telegram']['enabled'] = False
@@ -1287,7 +1287,7 @@ def validate_config(config, tokens_path=None, declared=None, runtime=False) -> t
             elif parts and not runtime and shutil.which(parts[0]) is None:
                 # adaptador: comando de outro SO não é aviso (schtasks no Linux etc.)
                 other_os = {'schtasks', 'sc', 'wevtutil', 'tasklist', 'netstat'} if not IS_WINDOWS else \
-                    {'systemctl', 'journalctl', 'ss', 'ufw', 'wall', 'dig', 'sshpass', 'systemd-run', 'pgrep'}
+                    {'systemctl', 'journalctl', 'ss', 'ufw', 'wall', 'dig', 'sshpass', 'systemd-run', 'pgrep', 'ps', 'who', 'launchctl'}
                 if IS_MACOS:
                     other_os = {'schtasks', 'sc', 'wevtutil', 'tasklist', 'systemctl', 'journalctl', 'ss', 'ufw', 'wall', 'systemd-run'}
                 elif IS_LINUX:
@@ -1412,7 +1412,7 @@ def validate_config(config, tokens_path=None, declared=None, runtime=False) -> t
         if not str(sd.get('unit_name') or '').strip() or not re.fullmatch(r'[A-Za-z0-9@][A-Za-z0-9_.@-]*', str(sd.get('unit_name') or '')) or '..' in str(sd.get('unit_name')):
             err('systemd.unit_name deve ser um nome de unidade simples (letras, dígitos, _ . @ -)')
         raw_dir = str(sd.get('unit_dir') or '').strip()
-        if not raw_dir or not (raw_dir.startswith('~/') or raw_dir == '~' or os.path.isabs(raw_dir)):
+        if not raw_dir or not (raw_dir.startswith('~/') or raw_dir == '~' or raw_dir.startswith('/') or os.path.isabs(raw_dir)):  # '/' = caminho POSIX da seção systemd (inerte fora do Linux)
             err('systemd.unit_dir deve ser um caminho absoluto (ex.: /etc/systemd/system)')
         environment = sd.get('environment')
         if not isinstance(environment, dict):
@@ -6012,7 +6012,8 @@ def cmd_selftest() -> int:
     linux_only = {'pin_sudo_user_env', 'dono_exemplo_sem_peton', 'pin_before_monitor',
                   'heuristic_candidates', 'migrate_state_roundtrip', 'timer_notes',
                   'unreadable_config_dir', 'uninstall_needs_registry', 'write_only_if_changed',
-                  'install_repeated_writes_nothing_and_respects_pause', 'record_prune_per_config'}
+                  'install_repeated_writes_nothing_and_respects_pause', 'record_prune_per_config',
+                  'pinned_home_user_stable', 'restarts_report_errors'}
     failures = 0
     for fn in tests:
         if not IS_LINUX and fn.__name__ in linux_only:

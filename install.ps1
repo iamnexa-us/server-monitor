@@ -11,7 +11,7 @@ $Dir = Join-Path $env:LOCALAPPDATA 'server-monitor'
 New-Item -ItemType Directory -Force -Path $Dir | Out-Null
 $Target = Join-Path $Dir 'server-monitor.py'
 $Tmp = Join-Path $Dir 'server-monitor.py.new'
-Invoke-WebRequest -UseBasicParsing "https://raw.githubusercontent.com/$Repo/main/server-monitor.py" -OutFile $Tmp
+Invoke-WebRequest -UseBasicParsing "https://github.com/$Repo/releases/latest/download/server-monitor.py" -OutFile $Tmp
 # candidato precisa compilar e passar no selftest antes de trocar o atual
 $Py = (Get-Command python -ErrorAction SilentlyContinue).Source
 if (-not $Py) { $Py = (Get-Command py).Source }

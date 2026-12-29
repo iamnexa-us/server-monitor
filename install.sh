@@ -7,7 +7,7 @@
 # Rodar de novo = atualiza no lugar; settings.json/tokens.json nunca sao tocados.
 set -eu
 REPO="iamnexa-us/server-monitor"
-BASE="https://raw.githubusercontent.com/$REPO/main"
+BASE="https://github.com/$REPO/releases/latest/download"
 if [ "$(uname -s)" = "Linux" ] && [ "$(id -u)" = "0" ]; then
   LIB=/usr/local/lib/server-monitor
   BIN=/usr/local/bin/server-monitor

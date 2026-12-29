@@ -35,3 +35,11 @@
   Windows/macOS (it mocks the Linux/systemd paths), and Linux-only tests
   are skipped with a note instead of failing. The v0.63.0 installer
   correctly refused to install when the candidate selftest failed.
+
+## v0.63.2 — Windows selftest green
+
+- `validate` no longer rejects the (inert, Linux-only) `systemd.unit_dir`
+  POSIX path on Windows; command-not-found warnings ignore other-OS tools;
+  selftest uses the original template defaults and skips the remaining
+  Linux-only tests off Linux. Installers download from the release asset
+  (no raw CDN cache).
