@@ -1,0 +1,19 @@
+{
+  "host": { "label": "" },
+  "interval_seconds": 124,
+  "checks": {
+    "CPU":  { "enabled": true, "rules": [{ "max_percent": 95, "repeat": 3, "every_seconds": 5 }] },
+    "RAM":  { "enabled": true, "max_percent": 95 },
+    "GPU":  { "enabled": true, "max_temp_c": 90, "max_util_percent": 0, "max_vram_percent": 0 },
+    "Disk": { "enabled": true, "min_free_gb": 50, "min_free_percent": 10, "paths": ["/"] },
+    "Ports": { "enabled": false, "strict_listeners": false,
+               "rules": [{ "proto": "tcp", "port": 3389, "scope": "net", "mandatory": false, "forbidden": false }] },
+    "Services": { "enabled": false, "items": [{ "name": "Spooler", "expected": "running" }] },
+    "Uptime": { "enabled": true, "max_days": 60 },
+    "Events": { "enabled": true, "hours": 1, "max": 50 },
+    "Ping": { "enabled": false, "items": [
+      { "name": "gateway", "target": "192.0.2.1", "timeout_seconds": 2, "retries": 3, "retry_pause_seconds": 2 } ] }
+  },
+  "telegram": { "enabled": false },
+  "terminal_notify": { "enabled": false }
+}

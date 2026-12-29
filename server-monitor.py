@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 # Identidade: server-monitor-iamnexa-7c3a91e5  (marca do projeto; o instalador só troca arquivos com esta linha)
-"""server-monitor — motor de health-check dirigido por arquivos JSON.
+"""server-monitor — motor de health-check dirigido por arquivos JSON (Windows/Linux/macOS, um só código).
 
 Nada de específico da máquina fica no código. Todo comportamento vem de
 ``settings.json`` e todas as credenciais de ``tokens.json``, ambos na pasta
 ``~/.config/server-monitor/`` (ou em ``--config-dir`` / $SERVER_MONITOR_CONFIG_DIR).
 
 Comandos:
-  run          executa todos os checks uma vez  (0=OK, 1=falha, 2=erro de config)
+  run / check  executa todos os checks uma vez  (0=OK, 1=falha, 2=erro de config)
+  update       compara com a última release do GitHub e aplica se houver versão nova
   install      cria a configuração a partir do modelo (se não existir) e o timer systemd
   validate     valida settings.json + tokens.json
-  show         mostra a configuração efetiva (segredos mascarados)
+  show         settings atuais, onde alterar, thresholds, pausa/retries, overrides, log,
+               destino dos alertas, contagem OK/falha, GPU e ping + JSON efetivo (--json = só JSON)
   ensure       move credenciais que estejam em settings.json para tokens.json
   discover     lista (ou grava com --write) regras de Ports a partir das portas atuais
   uninstall    remove o timer e as unidades systemd (--yes confirma; mantém a configuração)
@@ -43,7 +45,7 @@ import ipaddress
 import json
 import math
 import os
-import pwd
+import platform
 import re
 import shlex
 import shutil
@@ -76,7 +78,13 @@ except ImportError:  # Python < 3.9
     ZoneInfo = None
 
 SCRIPT_PATH = Path(__file__).resolve()
-APP_VERSION = 'v0.62.2'  # sincronizado com o arquivo VERSION do repositório (install.sh confere)
+APP_VERSION = 'v0.63.0'  # sincronizado com o arquivo VERSION do repositório (install.sh confere)
+# UM código para Windows/Linux/macOS: o núcleo é idêntico; só os adaptadores
+# (seção ADAPTADORES DE PLATAFORMA, no fim) conhecem o SO.
+OS_NAME = platform.system()  # 'Windows' | 'Linux' | 'Darwin'
+IS_WINDOWS = OS_NAME == 'Windows'
+IS_MACOS = OS_NAME == 'Darwin'
+IS_LINUX = OS_NAME == 'Linux'
 TOOL_NAME = SCRIPT_PATH.stem
 TOOL_DIR_NAME = 'server-monitor'
 ENV_CONFIG_DIR = 'SERVER_MONITOR_CONFIG_DIR'
@@ -219,7 +227,9 @@ TEMPLATE = r'''{
   "commands": {
     "curl": "curl", "dig": "dig", "ss": "ss", "systemctl": "systemctl",
     "journalctl": "journalctl", "pgrep": "pgrep", "ps": "ps", "ping": "ping",
-    "ufw": "ufw", "wall": "wall", "who": "who", "ssh": "ssh", "sshpass": "sshpass", "systemd-run": "systemd-run"
+    "ufw": "ufw", "wall": "wall", "who": "who", "ssh": "ssh", "sshpass": "sshpass", "systemd-run": "systemd-run",
+    "netstat": "netstat", "sc": "sc", "wevtutil": "wevtutil", "nvidia-smi": "nvidia-smi",
+    "launchctl": "launchctl", "schtasks": "schtasks", "tasklist": "tasklist"
   },
   # Prefixo usado quando o comando exige root e o monitor não roda como root.
   # "-n" = nunca pedir senha (exige sudo sem senha para os comandos privilegiados).
@@ -267,7 +277,11 @@ TEMPLATE = r'''{
     # processo: nome|*  obrigatorio: true = deve existir; false = apenas permitido
     "Ports": {
       "enabled": false,
+      # true = listener fora das regras também falha (padrão Linux); false = só
+      # mandatory ausente / forbidden presente (padrão Windows/macOS)
+      "strict_listeners": true,
       "rules": []
+      # regra: { "proto": "tcp", "port": 3389, "scope": "net", "mandatory": false, "forbidden": false }
     },
 
     # %CPU acima de max_percent em "repeat" amostras consecutivas (a cada every_seconds)
@@ -308,7 +322,7 @@ TEMPLATE = r'''{
     "Custom": {
       "enabled": false,
       "items": [
-        # { "name": "gateway", "type": "ping", "target": "10.0.0.1", "timeout_seconds": 1 }
+        # { "name": "gateway", "type": "ping", "target": "192.0.2.1", "timeout_seconds": 1 }
         # { "name": "app.conf", "type": "path", "target": "/etc/app/app.conf" }
         # { "name": "gpu", "type": "command",
         #   "target": "nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits",
@@ -367,7 +381,7 @@ TEMPLATE = r'''{
       # Lista vazia = nunca reinicia. Erros de credencial/banco/SQL nunca reiniciam.
       "restart_on_error_codes": [2002, 2003, 2006, 2013, 1040, 1053],
       "targets": [
-        # { "name": "db1", "host": "10.0.0.5", "port": 3306, "user": "app",
+        # { "name": "db1", "host": "192.0.2.5", "port": 3306, "user": "app",
         #   "database": "prod", "tcp_check": true,
         #   "queries": [
         #     { "sql": "SELECT COUNT(*) FROM inbox WHERE processed_at IS NULL",
@@ -376,11 +390,47 @@ TEMPLATE = r'''{
         #   "auto_restart": {
         #     "enabled": true, "max_retries": 2, "retry_delay_seconds": 60,
         #     "command": "systemctl restart mariadb",
-        #     "ssh": { "host": "10.0.0.5", "user": "root", "port": 22, "auth": "password",
+        #     "ssh": { "host": "192.0.2.5", "user": "root", "port": 22, "auth": "password",
         #              "options": ["StrictHostKeyChecking=accept-new", "ConnectTimeout=5"] } } }
+      ]
+    },
+
+    # RAM usada acima de max_percent = OVER METRIC (Windows/Linux/macOS)
+    "RAM": { "enabled": false, "max_percent": 95 },
+
+    # GPU NVIDIA via nvidia-smi: load, VRAM e temperatura (0 = ignora a métrica)
+    "GPU": { "enabled": false, "max_temp_c": 90, "max_util_percent": 0, "max_vram_percent": 0 },
+
+    # Serviços do SO: Windows (sc), macOS (launchctl), Linux (systemctl).
+    # expected: running | stopped | * ; override individual: "enabled": false no item
+    "Services": {
+      "enabled": false,
+      "items": [
+        # { "name": "Spooler", "expected": "running" }
+      ]
+    },
+
+    # Uptime acima de max_days alerta (reboot pendente)
+    "Uptime": { "enabled": false, "max_days": 60 },
+
+    # Eventos críticos/erro recentes: Windows = log System, Linux = journal
+    "Events": { "enabled": false, "hours": 1, "max": 50 },
+
+    # Ping com pausa/retries antes de declarar falha; override por item
+    "Ping": {
+      "enabled": false,
+      "items": [
+        # { "name": "gateway", "target": "192.0.2.1", "timeout_seconds": 2, "retries": 3, "retry_pause_seconds": 2 }
       ]
     }
   },
+
+  # Agendador por SO: Linux=systemd, Windows=schtasks (oculto, pythonw/VBS),
+  # macOS=launchd. hidden só vale no Windows (tarefa sem janela de terminal).
+  "scheduler": { "task_name": "server-monitor", "label": "com.iamnexa.server-monitor", "hidden": true },
+
+  # De onde o comando `update` busca releases
+  "update": { "repo": "iamnexa-us/server-monitor" },
 
   # =========================================================================
   # NOTIFICAÇÕES
@@ -453,6 +503,18 @@ def get_defaults() -> dict:
     global _DEFAULTS
     if _DEFAULTS is None:
         _DEFAULTS = json.loads(strip_jsonc(TEMPLATE))
+        if IS_WINDOWS:  # adaptador: caminhos e canais padrão do Windows
+            _DEFAULTS['paths']['log_dir'] = '~/AppData/Local/server-monitor/logs'
+            _DEFAULTS['metrics']['disk_path'] = 'C:\\'
+            _DEFAULTS['checks']['Disk']['paths'] = ['C:\\']
+            _DEFAULTS['checks']['Ports']['strict_listeners'] = False
+            _DEFAULTS['telegram']['enabled'] = False
+            _DEFAULTS['terminal_notify']['enabled'] = False
+        elif IS_MACOS:  # adaptador: caminhos e canais padrão do macOS
+            _DEFAULTS['paths']['log_dir'] = '~/Library/Logs/server-monitor'
+            _DEFAULTS['checks']['Ports']['strict_listeners'] = False
+            _DEFAULTS['telegram']['enabled'] = False
+            _DEFAULTS['terminal_notify']['enabled'] = False
     return copy.deepcopy(_DEFAULTS)
 
 
@@ -970,6 +1032,15 @@ def heuristic_config_dirs() -> list:
         if path is not None and path not in candidates:
             candidates.append(path)
 
+    if IS_WINDOWS:  # adaptador: %LOCALAPPDATA%\server-monitor (onde o porte Windows já vivia)
+        local = os.environ.get('LOCALAPPDATA')
+        add((Path(local) if local else Path.home() / 'AppData' / 'Local') / TOOL_DIR_NAME)
+        add(Path.home() / '.config' / TOOL_DIR_NAME)
+        return candidates
+    if IS_MACOS:  # adaptador: ~/Library/Application Support/server-monitor
+        add(Path.home() / 'Library' / 'Application Support' / TOOL_DIR_NAME)
+        add(Path.home() / '.config' / TOOL_DIR_NAME)
+        return candidates
     add(user_home() / '.config' / TOOL_DIR_NAME)
     add(Path.home() / '.config' / TOOL_DIR_NAME)   # o $HOME atual: sob sudo é outro diretório, não uma cópia do de cima
     if euid() == 0:   # dono do script só quando roda como root (serviço, sudo): sem privilégio, uma cópia do programa numa
@@ -1036,7 +1107,13 @@ def _url(value, label, err, warn):
 # Chaves reconhecidas em cada seção de check (para detectar erros de digitação)
 CHECK_KEYS = {
     'SystemD': {'enabled', 'units'},
-    'Ports': {'enabled', 'rules'},
+    'Ports': {'enabled', 'rules', 'strict_listeners'},
+    'RAM': {'enabled', 'max_percent'},
+    'GPU': {'enabled', 'max_temp_c', 'max_util_percent', 'max_vram_percent'},
+    'Services': {'enabled', 'items'},
+    'Uptime': {'enabled', 'max_days'},
+    'Events': {'enabled', 'hours', 'max'},
+    'Ping': {'enabled', 'items'},
     'CPU': {'enabled', 'rules'},
     'Disk': {'enabled', 'min_free_gb', 'min_free_percent', 'paths'},
     'HTTP': {'enabled', 'items'},
@@ -1208,7 +1285,15 @@ def validate_config(config, tokens_path=None, declared=None, runtime=False) -> t
             if not parts and f'commands.{name}: aspas desbalanceadas' not in errors:
                 err(f'commands.{name} deve ser texto ou lista')
             elif parts and not runtime and shutil.which(parts[0]) is None:
-                warn(f'commands.{name}: "{parts[0]}" não encontrado no PATH')
+                # adaptador: comando de outro SO não é aviso (schtasks no Linux etc.)
+                other_os = {'schtasks', 'sc', 'wevtutil', 'tasklist', 'netstat'} if not IS_WINDOWS else \
+                    {'systemctl', 'journalctl', 'ss', 'ufw', 'wall', 'dig', 'sshpass', 'systemd-run', 'pgrep'}
+                if IS_MACOS:
+                    other_os = {'schtasks', 'sc', 'wevtutil', 'tasklist', 'systemctl', 'journalctl', 'ss', 'ufw', 'wall', 'systemd-run'}
+                elif IS_LINUX:
+                    other_os |= {'launchctl'}
+                if name not in other_os:
+                    warn(f'commands.{name}: "{parts[0]}" não encontrado no PATH')
     text('sudo_command', lambda: config.get('sudo_command'))
     if isinstance(config.get('sudo_command'), str) and config['sudo_command'].strip():
         try:
@@ -1449,7 +1534,7 @@ class _CheckValidators:
             return
         for idx, rule in enumerate(rules):
             if isinstance(rule, dict):
-                _unknown_keys(rule, {'proto', 'port', 'scope', 'process', 'mandatory'}, err, f'checks.Ports.rules[{idx}]')
+                _unknown_keys(rule, {'proto', 'port', 'scope', 'process', 'mandatory', 'forbidden', 'enabled'}, err, f'checks.Ports.rules[{idx}]')
                 values = [rule.get(k, '*') for k in ('proto', 'port', 'scope', 'process')]
             else:
                 values = list(rule[:4]) if isinstance(rule, list) and 4 <= len(rule) <= 5 else None
@@ -1736,6 +1821,36 @@ class _CheckValidators:
                     err(f'{label}.auto_restart.ssh.password ausente (tokens.json) com auth=password')
 
 
+def _validate_simple_checks():
+    """Validadores dos checks multiplataforma (RAM/GPU/Services/Uptime/Events/Ping)."""
+    def num_section(name, keys):
+        def validate(section, err, warn, declared):
+            if to_bool(section.get('enabled'), False):
+                for key in keys:
+                    if not _is_num(section.get(key)) or section[key] < 0:
+                        err(f'checks.{name}.{key} deve ser número >= 0')
+        return validate
+    def items_section(name, required):
+        def validate(section, err, warn, declared):
+            items = section.get('items')
+            if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
+                err(f'checks.{name}.items deve ser lista de objetos')
+                return
+            for item in items:
+                if _item_active(section, item) and not any(item.get(k) for k in required):
+                    err(f'checks.{name}.items: item ativo sem {" ou ".join(required)}')
+        return validate
+    _CheckValidators.RAM = staticmethod(num_section('RAM', ('max_percent',)))
+    _CheckValidators.GPU = staticmethod(num_section('GPU', ('max_temp_c', 'max_util_percent', 'max_vram_percent')))
+    _CheckValidators.Uptime = staticmethod(num_section('Uptime', ('max_days',)))
+    _CheckValidators.Events = staticmethod(num_section('Events', ('hours', 'max')))
+    _CheckValidators.Services = staticmethod(items_section('Services', ('name',)))
+    _CheckValidators.Ping = staticmethod(items_section('Ping', ('target', 'host')))
+
+
+_validate_simple_checks()
+
+
 def build_config(config_dir: Path, strict=True):
     """Retorna (config efetiva, settings⊕modelo, avisos). Nada é gravado.
     Do tokens.json só entram ramos que contêm credencial; outras chaves são
@@ -1980,7 +2095,7 @@ class Monitor:
         try:
             result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
                                     text=True, encoding='utf-8', errors='replace',
-                                    timeout=timeout, env=env, check=False)
+                                    timeout=timeout, env=env, check=False, **_win_no_window_kwargs())
         except FileNotFoundError:
             return 127, '', f'{cmd[0]}: comando não encontrado'
         except subprocess.TimeoutExpired:
@@ -1994,7 +2109,7 @@ class Monitor:
         quando o monitor não roda como root."""
         base = self.config['commands'].get(name, name)
         cmd = (shlex.split(base) if isinstance(base, str) else [str(x) for x in base]) + [str(a) for a in args]
-        if privileged and euid() != 0 and self.config.get('sudo_command'):
+        if privileged and IS_LINUX and euid() != 0 and self.config.get('sudo_command'):
             cmd = shlex.split(self.config['sudo_command']) + cmd
         if timeout is None:
             timeout = to_float(self.config.get('command_timeout_seconds'), 60)
@@ -2125,6 +2240,19 @@ class Monitor:
     # ---------------------------------------------------------------- métricas
     @staticmethod
     def read_cpu_times():
+        if IS_WINDOWS:  # adaptador: GetSystemTimes (idle, kernel+user) em ticks de 100ns
+            import ctypes
+            class _FT(ctypes.Structure):
+                _fields_ = [('lo', ctypes.c_ulong), ('hi', ctypes.c_ulong)]
+            idle, kern, user = _FT(), _FT(), _FT()
+            ctypes.windll.kernel32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kern), ctypes.byref(user))
+            value = lambda f: (f.hi << 32) | f.lo
+            return value(kern) + value(user), value(idle)
+        if IS_MACOS:  # adaptador: sem /proc; tempos acumulados via ps (%cpu somado vira o delta)
+            rc, out, _ = Monitor.run_raw(['ps', '-A', '-o', '%cpu='], timeout=15)
+            total = sum(float(x) for x in out.split()) if rc == 0 else 0.0
+            cpus = os.cpu_count() or 1
+            return int(total * 1000), int(max(0.0, cpus * 100.0 - total) * 1000)
         with open('/proc/stat', encoding='utf-8') as handle:
             values = [int(x) for x in handle.readline().split()[1:]]
         idle = (values[3] if len(values) > 3 else 0) + (values[4] if len(values) > 4 else 0)
@@ -2144,6 +2272,14 @@ class Monitor:
         total2, idle2 = self.read_cpu_times()
         delta = total2 - total1
         cpu = max(0.0, min(100.0 * (delta - (idle2 - idle1)) / delta, 100.0)) if delta > 0 else 0.0
+        if not IS_LINUX:  # adaptador: RAM via probe_ram (ctypes/vm_stat)
+            ram_info = probe_ram()
+            try:
+                total, used, free = shutil.disk_usage(self.config['metrics']['disk_path'])
+            except OSError:
+                total, used, free = 0, 0, 0
+            return {'cpu': cpu, 'ram': ram_info['used_pct'] or 0.0,
+                    'disk': 100.0 * used / total if total else 0.0, 'avail_gb': free / (1024 ** 3)}
         mem_total = mem_available = None
         try:
             with open('/proc/meminfo', encoding='utf-8') as handle:
@@ -2169,6 +2305,12 @@ class Monitor:
     # Cada método recebe a seção de settings.json e retorna lista de falhas.
     @register('SystemD')
     def check_systemd(self, section) -> list:
+        if not IS_LINUX:  # adaptador: mesma intenção, serviço do SO
+            return _check_services(self, {'items': [
+                {'name': u.get('name'), 'enabled': u.get('enabled', True),
+                 'expected': {'active': 'running', 'inactive': 'stopped'}.get(
+                     str(u.get('expected', 'active')).strip().lower(), u.get('expected', 'running'))}
+                for u in section.get('units') or [] if isinstance(u, dict)]})
         failures = []
         for unit in section.get('units') or []:
             if not isinstance(unit, dict) or not unit.get('name') or not to_bool(unit.get('enabled'), True):
@@ -2353,6 +2495,22 @@ class Monitor:
         return failures
 
     def gather_listening_sockets(self) -> list:
+        if IS_WINDOWS:  # adaptador: netstat -ano (sem janela; processo = pid)
+            rc, out, err = self.cmd('netstat', ['-ano'])
+            if rc != 0:
+                raise RuntimeError(f'netstat command failed: {err or out or rc}')
+            return _parse_netstat_win(out)
+        if IS_MACOS:  # adaptador: lsof (processo conhecido, sem sudo p/ os próprios)
+            rc, out, err = Monitor.run_raw(['lsof', '-nP', '-iTCP', '-sTCP:LISTEN'], timeout=30)
+            entries = []
+            for line in out.splitlines()[1:]:
+                parts = line.split()
+                if len(parts) < 9:
+                    continue
+                host, port = split_local_address(parts[8])
+                entries.append({'proto': 'tcp', 'local_addr': parts[8], 'host': host, 'port': port,
+                                'scope': scope_label(host), 'processes': [parts[0]]})
+            return entries
         rc, out, err = self.cmd('ss', ['-tulpnH'], privileged=True)
         if rc != 0:
             raise RuntimeError(f'ss command failed: {err or out or rc}')
@@ -2366,7 +2524,7 @@ class Monitor:
             entries.append({'proto': parts[0].lower(), 'local_addr': parts[4], 'host': host, 'port': port,
                             'scope': scope_label(host),
                             'processes': re.findall(r'\("([^"]+)"', proc_field) or ['unknown']})
-        if entries and any('unknown' in e['processes'] for e in entries):
+        if IS_LINUX and entries and any('unknown' in e['processes'] for e in entries):
             raise RuntimeError('ss sem permissão para ver processos (rode como root ou configure sudo_command sem senha)')
         return entries
 
@@ -2376,18 +2534,22 @@ class Monitor:
         compiled = []
         for idx, rule in enumerate(section.get('rules') or []):
             if isinstance(rule, dict):
+                if not to_bool(rule.get('enabled'), True):
+                    continue
                 values = [rule.get('proto', '*'), rule.get('port', '*'), rule.get('scope', '*'), rule.get('process', '*')]
                 mandatory = parse_rule_flag(rule.get('mandatory', True))
+                forbidden = parse_rule_flag(rule.get('forbidden', False))
             elif isinstance(rule, (list, tuple)) and len(rule) >= 4:
                 values = list(rule[:4])
                 mandatory = parse_rule_flag(rule[4]) if len(rule) >= 5 else True
+                forbidden = False
             else:
                 failures.append(f'Invalid port rule at index {idx}')
                 continue
             proto, port, scope, process = (str(v) for v in values)
             compiled.append({'proto': compile_pattern(proto), 'port': compile_pattern(port), 'scope': compile_pattern(scope),
                              'process': compile_pattern(process), 'raw': (proto, port, scope, process),
-                             'mandatory': mandatory, 'hits': 0})
+                             'mandatory': mandatory, 'forbidden': forbidden, 'hits': 0})
         try:
             sockets = self.gather_listening_sockets()
         except Exception as exc:
@@ -2402,8 +2564,12 @@ class Monitor:
                     rule['hits'] += 1
                     break
             else:
-                failures.append(f"Unexpected listener: {entry['proto']} {entry['local_addr']} ({','.join(entry['processes'])})")
+                if to_bool(section.get('strict_listeners'), True):
+                    failures.append(f"Unexpected listener: {entry['proto']} {entry['local_addr']} ({','.join(entry['processes'])})")
         for rule in compiled:
+            if rule.get('forbidden') and rule['hits'] > 0:
+                proto, port, scope, process = rule['raw']
+                failures.append(f'Forbidden listener present for rule proto={proto} port={port} scope={scope} process={process}')
             if rule['mandatory'] and rule['hits'] == 0:
                 proto, port, scope, process = rule['raw']
                 failures.append(f'Missing expected listener for rule proto={proto} port={port} scope={scope} process={process}')
@@ -2480,6 +2646,8 @@ class Monitor:
 
     @register('UFW')
     def check_ufw(self, section) -> list:
+        if not IS_LINUX:
+            return []  # adaptador: ufw é Linux; Windows/macOS usam Ports/Services
         failures = []
         rc, out, err = self.cmd('ufw', ['status'], privileged=True)
         if rc != 0:
@@ -2527,8 +2695,12 @@ class Monitor:
             return [f'{label}: HTTP check falhou ({reason or "erro desconhecido"})']
         if ctype == 'ping':
             count, wait = max(1, to_int(item.get('count'), 1)), max(1, to_int(item.get('timeout_seconds'), 1))
-            rc, _, err = self.cmd('ping', ['-c', str(count), '-W', str(wait), target_text], timeout=count * wait + 2)
-            return [] if rc == 0 else [f'{label}: ping falhou ({err or f"rc={rc}"})']
+            ok, detail = ping_once(target_text, wait)  # adaptador: flags de ping por SO
+            for _ in range(count - 1):
+                if ok:
+                    break
+                ok, detail = ping_once(target_text, wait)
+            return [] if ok else [f'{label}: ping falhou ({detail})']
         if ctype in ('', 'path'):
             return [] if Path(target_text).exists() else [f'{label}: caminho não encontrado {target_text}']
         if ctype == 'command':
@@ -2568,6 +2740,20 @@ class Monitor:
         failures = []
         excludes = [re.compile(str(p), re.IGNORECASE) for p in section.get('exclude_patterns', [])]
         excludes.append(re.compile(re.escape(SCRIPT_PATH.name), re.IGNORECASE))
+        if not IS_LINUX:  # adaptador: tasklist (Windows) / ps (macOS), contagem por nome
+            if IS_WINDOWS:
+                rc, out, _ = self.cmd('tasklist', ['/fo', 'csv', '/nh'])
+                names = [line.split('","')[0].strip('"') for line in out.splitlines() if line.strip()] if rc == 0 else []
+            else:
+                rc, out, _ = Monitor.run_raw(['ps', '-A', '-o', 'comm='], timeout=20)
+                names = [Path(line.strip()).name for line in out.splitlines() if line.strip()] if rc == 0 else []
+            counts = {}
+            for n in names:
+                counts[n.lower()] = counts.get(n.lower(), 0) + 1
+            return [f'DUPLICATE PROCESS: {name} has {counts.get(name.lower(), 0)} instances (max: {limit})'
+                    for name, limit in self._process_limits(section)
+                    if counts.get(name.lower(), 0) > limit
+                    and not any(p.search(name) for p in excludes)]
         for proc_name, max_instances in self._process_limits(section):
             rc, out, _ = self.cmd('pgrep', ['-f', proc_name])
             count = 0
@@ -2583,6 +2769,8 @@ class Monitor:
         return failures
 
     def restart_events(self, section):
+        if not IS_LINUX:
+            return [], ''  # adaptador: journal é Linux; Windows usa Events
         """Reinícios registrados pelo PID 1 no journal, dentro da janela mais longa da configuração
         (uma leitura só). Devolve ([(carimbo_em_microssegundos, nome, contador)], erro). Só leitura."""
         lookback = parse_windows(section)[-1]['minutes']
@@ -2671,6 +2859,8 @@ class Monitor:
 
     @register('FailedUnits')
     def check_failed_units(self, section) -> list:
+        if not IS_LINUX:
+            return []  # adaptador: unidades failed são systemd
         ignore = {str(u).strip().lower() for u in (section.get('ignore') or []) if str(u).strip()}
         ignore.discard('')
         # a unidade DO monitor não é alerta: depois de um ciclo com falha (rc=1) ela fica "failed" até o próximo start
@@ -3056,6 +3246,13 @@ class Monitor:
             lines.append(f"Execute {notify['ack_script']} após revisar.")
         if _SELFTEST_MODE:   # o teste interno nunca chama o wall de verdade: conta como entregue
             return True, ''
+        if IS_MACOS:  # adaptador: notificação do macOS
+            rc, out, err = Monitor.run_raw(['osascript', '-e',
+                                            'display notification ' + json.dumps(summary[:200]) +
+                                            ' with title "server-monitor"'], timeout=20)
+            return True, '' if rc == 0 else f'notificação macOS falhou: {(err or out)[:80]}'
+        if IS_WINDOWS:  # adaptador: sem wall; o histórico + Telegram são o canal (toast exigiria módulo extra)
+            return False, ''
         rc, out, err = self.cmd('wall', ['\n'.join(lines)])
         if rc == 0:
             return True, ''
@@ -3570,6 +3767,8 @@ def cmd_restarts(monitor) -> int:
 
 
 def cmd_install(monitor) -> int:
+    if not IS_LINUX:  # adaptador: schtasks oculto (Windows) / launchd (macOS)
+        return install_platform(monitor)
     sd = monitor.config['systemd']
     unit_dir = expand_path(sd['unit_dir'])
     if not unit_dir.is_dir():
@@ -3788,6 +3987,32 @@ def _end_pause(config_dir, raw, targets, systemctl) -> None:
 
 
 def cmd_uninstall(config_dir: Path, yes: bool = False) -> int:
+    if not IS_LINUX:  # adaptador: remove tarefa/LaunchAgent; settings/tokens ficam
+        try:
+            monitor = Monitor(load_config(config_dir), config_dir)
+        except Exception:
+            monitor = Monitor(get_defaults(), config_dir)
+        cfg = monitor.config.get('scheduler') or {}
+        if IS_WINDOWS:
+            name = str(cfg.get('task_name') or 'server-monitor')
+            if not yes:
+                print(f'removeria a tarefa agendada "{name}" (settings/tokens em {config_dir} ficam). '
+                      'Confirme com: server-monitor uninstall --yes')
+                return EXIT_OK
+            rc, out, err = Monitor.run_raw(['schtasks', '/Delete', '/TN', name, '/F'], timeout=30)
+            print(f'tarefa "{name}" removida.' if rc == 0 else f'nada removido: {(err or out)[:160]}')
+            return EXIT_OK if rc == 0 else EXIT_FAIL
+        label = str(cfg.get('label') or 'com.iamnexa.server-monitor')
+        plist = Path.home() / 'Library' / 'LaunchAgents' / f'{label}.plist'
+        if not yes:
+            print(f'removeria o LaunchAgent {label} ({plist}); settings/tokens ficam. '
+                  'Confirme com: server-monitor uninstall --yes')
+            return EXIT_OK
+        uid = os.getuid() if hasattr(os, 'getuid') else 0
+        Monitor.run_raw(['launchctl', 'bootout', f'gui/{uid}/{label}'], timeout=30)
+        plist.unlink(missing_ok=True)
+        print(f'LaunchAgent {label} removido.')
+        return EXIT_OK
     """Desabilita o timer e remove as unidades systemd — mesmo com settings.json inválido.
     As unidades vêm dos REGISTROS escritos pelo install (espelho units.json em ~/.local/state e em
     /var/lib quando root, install-state em log_dir) e da seção systemd do settings.json cru.
@@ -4028,6 +4253,8 @@ def cmd_validate(config_dir: Path) -> int:
 def timer_state_note(config) -> str:
     """Aviso quando o timer do monitor não está rodando em ciclo (desabilitado, mascarado, parado ou nunca
     instalado). Vazio = ok ou indeterminado."""
+    if not IS_LINUX:  # adaptador: estado do scheduler do SO
+        return ''
     base = (config.get('commands') or {}).get('systemctl') or 'systemctl'
     name = str((config.get('systemd') or {}).get('unit_name') or '').strip()
     if not name:
@@ -4065,7 +4292,10 @@ def system_registry() -> Path:
 
 
 def boot_time() -> int:
-    """(leitura) instante do boot da máquina (tempo unix), pelo /proc/stat. 0 = desconhecido."""
+    """(leitura) instante do boot da máquina (tempo unix). 0 = desconhecido."""
+    if not IS_LINUX:  # adaptador: agora - uptime
+        up = probe_uptime_s()
+        return int(time.time() - up) if up else 0
     try:
         for line in Path('/proc/stat').read_text(encoding='utf-8', errors='replace').splitlines():
             if line.startswith('btime '):
@@ -4090,7 +4320,7 @@ def paused_state(monitor) -> dict:
 
 def need_privilege(monitor, command: str) -> bool:
     """pause/resume/restart mexem no systemd: root ou sudo_command configurado. Sem um nem outro, explica e devolve False."""
-    if euid() == 0 or str(monitor.config.get('sudo_command') or '').strip():
+    if not IS_LINUX or euid() == 0 or str(monitor.config.get('sudo_command') or '').strip():
         return True
     print(f'"{command}" precisa de root: rode "sudo {TOOL_NAME} {command}"', file=sys.stderr)
     return False
@@ -4136,6 +4366,8 @@ def timer_facts(monitor) -> dict:
 
 def cmd_status(config_dir: Path) -> int:
     """Situação do monitor, sem alterar nada. rc 0 = saudável; 1 = precisa de atenção; 2 = configuração inválida."""
+    if not IS_LINUX:  # adaptador
+        return status_platform(config_dir)
     config, declared, _ = build_config(config_dir)
     errors, avisos = validate_config(config, config_dir / TOKENS_FILE, declared)
     monitor = Monitor(config, config_dir)
@@ -4195,6 +4427,8 @@ def cmd_pause(monitor, args) -> int:
     o registro descreve o estado REAL do timer: sem volta agendada vira pausa comum (timer desabilitado); se nem der
     para desabilitar, a pausa vale só até um reboot. Pausa nova cancela a volta de uma pausa anterior. Nada é tocado
     enquanto a validação não passar."""
+    if not IS_LINUX:  # adaptador: stop = desabilita a tarefa/LaunchAgent
+        return scheduler_control(monitor, 'stop', args)
     name = str(monitor.config['systemd'].get('unit_name') or '').strip()
     if not need_privilege(monitor, 'pause'):
         return EXIT_FAIL
@@ -4270,6 +4504,8 @@ def cmd_pause(monitor, args) -> int:
 def cmd_resume(monitor) -> int:
     """Religa o timer depois de um pause e cancela a volta automática, se houver. O registro da pausa só é fechado
     quando o timer realmente voltou."""
+    if not IS_LINUX:  # adaptador: start = habilita + dispara um ciclo
+        return scheduler_control(monitor, 'start')
     name = str(monitor.config['systemd'].get('unit_name') or '').strip()
     if not need_privilege(monitor, 'resume'):
         return EXIT_FAIL
@@ -4290,6 +4526,8 @@ def cmd_resume(monitor) -> int:
 def cmd_restart(monitor) -> int:
     """Dispara um ciclo agora (systemctl start no service). O service é Type=oneshot: o systemctl start
     espera o ciclo terminar; o `status` logo depois já mostra o resultado."""
+    if not IS_LINUX:  # adaptador: restart = um ciclo agora, em primeiro plano
+        return scheduler_control(monitor, 'restart')
     name = str(monitor.config['systemd'].get('unit_name') or '').strip()
     if not need_privilege(monitor, 'restart'):
         return EXIT_FAIL
@@ -4618,8 +4856,8 @@ def migrate_legacy(old: dict, args) -> tuple:
         {'name': 'AdGuard HTTP (22513)', 'url': 'http://127.0.0.1:22513/', 'ok_codes': [200, 301, 302],
          'skip_unless_active': 'AdGuardHome.service', 'enabled': False},
         {'name': 'GPT placeholder', 'url': 'https://gpt.stationunreal.com.br/', 'ok_codes': [200], 'enabled': False}]
-    checks['UFW'] = {'enabled': False, 'expected_rules': ['22/tcp ALLOW 10.0.0.0/24', '22513/tcp LIMIT 10.0.0.0/24',
-                                                           '22526/tcp ALLOW 10.0.0.0/24']}
+    checks['UFW'] = {'enabled': False, 'expected_rules': ['22/tcp ALLOW 192.0.2.0/24', '22513/tcp LIMIT 192.0.2.0/24',
+                                                           '22526/tcp ALLOW 192.0.2.0/24']}
     print('aviso: checks fixos do script antigo (HTTP AdGuard/GPT, unidades systemd, UFW) migraram DESATIVADOS; '
           'ative os que fazem sentido nesta máquina', file=sys.stderr)
     if targets:
@@ -5787,6 +6025,787 @@ def cmd_selftest() -> int:
 
 
 # ============================================================================
+# ADAPTADORES DE PLATAFORMA (v0.63) — UM código, três sistemas.
+# O núcleo acima (config, checks, alertas, histórico) é idêntico em
+# Windows/Linux/macOS. Só o que está aqui — e os desvios marcados
+# "adaptador" nas funções do núcleo — sabe em que SO está rodando:
+#   scheduler : systemd (Linux) | schtasks oculto via pythonw/VBS (Windows)
+#               | launchd LaunchAgent (macOS)
+#   probes    : /proc (Linux) | ctypes+netstat/sc/wevtutil (Windows)
+#               | vm_stat/sysctl/lsof/launchctl (macOS); nvidia-smi nos três
+# ============================================================================
+
+def _win_no_window_kwargs():
+    """CREATE_NO_WINDOW: nenhum processo filho abre janela de terminal no Windows.
+    Era isto (python.exe + filhos netstat/sc) que piscava 2 janelas a cada ciclo."""
+    if IS_WINDOWS:
+        return {'creationflags': getattr(subprocess, 'CREATE_NO_WINDOW', 0x08000000)}
+    return {}
+
+
+def probe_gpu():
+    """[(util%, vram_used_mb, vram_total_mb, temp_c)] via nvidia-smi; [] sem GPU/driver."""
+    exe = shutil.which('nvidia-smi')
+    if not exe:
+        return []
+    rc, out, _ = Monitor.run_raw([exe, '--query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu',
+                                  '--format=csv,noheader,nounits'], timeout=20)
+    gpus = []
+    if rc == 0:
+        for line in out.splitlines():
+            parts = [p.strip() for p in line.split(',')]
+            try:
+                gpus.append({'util': float(parts[0]), 'mem_used_mb': float(parts[1]),
+                             'mem_total_mb': float(parts[2]), 'temp_c': float(parts[3])})
+            except (ValueError, IndexError):
+                continue
+    return gpus
+
+
+def probe_ram():
+    """{'used_pct': float|None, 'avail_gb': float|None} nos três SOs."""
+    if IS_WINDOWS:
+        try:
+            import ctypes
+            class _MS(ctypes.Structure):
+                _fields_ = [('dwLength', ctypes.c_ulong), ('dwMemoryLoad', ctypes.c_ulong)] + \
+                           [(n, ctypes.c_ulonglong) for n in
+                            ('ullTotalPhys', 'ullAvailPhys', 'ullTotalPageFile', 'ullAvailPageFile',
+                             'ullTotalVirtual', 'ullAvailVirtual', 'ullAvailExtendedVirtual')]
+            ms = _MS()
+            ms.dwLength = ctypes.sizeof(_MS)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(ms)):
+                return {'used_pct': float(ms.dwMemoryLoad), 'avail_gb': ms.ullAvailPhys / 1e9}
+        except Exception:
+            pass
+        return {'used_pct': None, 'avail_gb': None}
+    if IS_MACOS:
+        try:
+            total = int(subprocess.run(['sysctl', '-n', 'hw.memsize'], capture_output=True,
+                                       text=True, timeout=10).stdout.strip())
+            vm = subprocess.run(['vm_stat'], capture_output=True, text=True, timeout=10).stdout
+            page = 4096
+            m = re.search(r'page size of (\d+) bytes', vm)
+            if m:
+                page = int(m.group(1))
+            free_pages = 0
+            for key in ('Pages free', 'Pages inactive', 'Pages speculative'):
+                m = re.search(rf'{key}:\s+(\d+)', vm)
+                if m:
+                    free_pages += int(m.group(1))
+            avail = free_pages * page
+            return {'used_pct': 100.0 * (1 - avail / total) if total else None, 'avail_gb': avail / 1e9}
+        except Exception:
+            return {'used_pct': None, 'avail_gb': None}
+    try:
+        info = dict(re.findall(r'(\w+):\s+(\d+)', Path('/proc/meminfo').read_text(encoding='utf-8')))
+        total, avail = int(info['MemTotal']), int(info['MemAvailable'])
+        return {'used_pct': 100.0 * (1 - avail / total), 'avail_gb': avail / 1e6}
+    except Exception:
+        return {'used_pct': None, 'avail_gb': None}
+
+
+def probe_uptime_s():
+    if IS_WINDOWS:
+        try:
+            import ctypes
+            return ctypes.windll.kernel32.GetTickCount64() / 1000.0
+        except Exception:
+            return None
+    if IS_MACOS:
+        try:
+            out = subprocess.run(['sysctl', '-n', 'kern.boottime'], capture_output=True,
+                                 text=True, timeout=10).stdout
+            m = re.search(r'sec\s*=\s*(\d+)', out)
+            return max(0.0, time.time() - int(m.group(1))) if m else None
+        except Exception:
+            return None
+    try:
+        return float(Path('/proc/uptime').read_text(encoding='utf-8').split()[0])
+    except Exception:
+        return None
+
+
+def ping_once(target, timeout_s=2):
+    """(ok, detalhe) — ping do SO, sem janela no Windows."""
+    timeout_s = max(1, int(timeout_s))
+    if IS_WINDOWS:
+        args = ['ping', '-n', '1', '-w', str(timeout_s * 1000), str(target)]
+    elif IS_MACOS:
+        args = ['ping', '-c', '1', '-W', str(timeout_s * 1000), str(target)]
+    else:
+        args = ['ping', '-c', '1', '-W', str(timeout_s), str(target)]
+    rc, out, err = Monitor.run_raw(args, timeout=timeout_s + 3)
+    detail = ''
+    m = re.search(r'time[=<]([\d.]+)\s*ms', out)
+    if m:
+        detail = f'{m.group(1)}ms'
+    elif rc != 0:
+        detail = (err or out).strip().splitlines()[-1][:80] if (err or out).strip() else f'rc={rc}'
+    return rc == 0, detail
+
+
+def _parse_netstat_win(text):
+    """netstat -ano (Windows) -> entradas no formato de gather_listening_sockets."""
+    entries = []
+    for line in text.splitlines():
+        m = re.match(r'\s*(TCP|UDP)\s+(\S+)\s+(\S+)\s+(?:(\S+)\s+)?(\d+)\s*$', line)
+        if not m:
+            continue
+        proto, local, _remote, state, pid = m.groups()
+        if proto == 'TCP' and state != 'LISTENING':
+            continue
+        host, port = split_local_address(local)
+        entries.append({'proto': proto.lower(), 'local_addr': local, 'host': host, 'port': port,
+                        'scope': scope_label(host), 'processes': [f'pid:{pid}']})
+    return entries
+
+
+def _service_state(name):
+    """Estado de um serviço: running|stopped|missing|unknown (Win: sc, Mac: launchctl, Linux: systemctl)."""
+    if IS_WINDOWS:
+        rc, out, _ = Monitor.run_raw(['sc', 'query', str(name)], timeout=20)
+        if rc != 0:
+            return 'missing'
+        m = re.search(r'STATE\s*:\s*\d+\s+(\w+)', out)
+        state = m.group(1).lower() if m else 'unknown'
+        return 'running' if state == 'running' else 'stopped' if state in ('stopped', 'stop_pending') else state
+    if IS_MACOS:
+        rc, out, _ = Monitor.run_raw(['launchctl', 'list', str(name)], timeout=20)
+        if rc != 0:
+            return 'missing'
+        return 'running' if re.search(r'"PID"\s*=\s*\d+', out) else 'stopped'
+    rc, out, err = Monitor.run_raw(['systemctl', 'is-active', str(name)], timeout=20)
+    status = (out or err or '').strip()
+    return 'running' if status == 'active' else 'stopped' if status in ('inactive', 'failed') else status or 'unknown'
+
+
+# ---------------------------------------------------------------- checks novos
+# (RAM/GPU/Services/Uptime/Events/Ping: vieram do porte Windows e agora valem
+#  nos três SOs; onde a fonte não existe o check é pulado, nunca falha à toa)
+
+def _check_ram(self, section):
+    ram = probe_ram()
+    if ram['used_pct'] is None:
+        return []
+    limit = to_float(section.get('max_percent'), 95.0)
+    return [f"RAM {ram['used_pct']:.0f}% acima do limite {limit:.0f}% (OVER METRIC)"] if ram['used_pct'] > limit else []
+
+
+def _check_gpu(self, section):
+    failures = []
+    max_temp = to_float(section.get('max_temp_c'), 90.0)
+    max_util = to_float(section.get('max_util_percent'), 0.0)
+    max_vram = to_float(section.get('max_vram_percent'), 0.0)
+    for i, gpu in enumerate(probe_gpu()):
+        if gpu['temp_c'] > max_temp:
+            failures.append(f"GPU{i} {gpu['temp_c']:.0f}C acima do limite {max_temp:.0f}C")
+        if max_util > 0 and gpu['util'] > max_util:
+            failures.append(f"GPU{i} load {gpu['util']:.0f}% acima do limite {max_util:.0f}% (OVER METRIC)")
+        if max_vram > 0 and gpu['mem_total_mb'] and 100.0 * gpu['mem_used_mb'] / gpu['mem_total_mb'] > max_vram:
+            failures.append(f"GPU{i} VRAM {gpu['mem_used_mb']:.0f}/{gpu['mem_total_mb']:.0f}MB acima de {max_vram:.0f}% (OVER METRIC)")
+    return failures
+
+
+def _check_services(self, section):
+    failures = []
+    for item in section.get('items') or []:
+        if not isinstance(item, dict) or not item.get('name') or not to_bool(item.get('enabled'), True):
+            continue
+        expected = str(item.get('expected', 'running')).strip().lower()
+        expected = {'active': 'running', 'inactive': 'stopped'}.get(expected, expected)
+        state = _service_state(item['name'])
+        if expected != '*' and state != expected:
+            failures.append(f"Serviço {item['name']}: esperado {expected}, está {state}")
+    return failures
+
+
+def _check_uptime(self, section):
+    up = probe_uptime_s()
+    max_days = to_float(section.get('max_days'), 0.0)
+    if up is None or max_days <= 0:
+        return []
+    return [f'Uptime {up / 86400:.1f}d acima do limite {max_days:.0f}d (reboot pendente?)'] if up > max_days * 86400 else []
+
+
+def _check_events(self, section):
+    """Windows: eventos Critical/Error do log System (wevtutil). Linux: journal
+    prioridade err..emerg. macOS: sem fonte equivalente barata — pulado."""
+    hours = max(1, to_int(section.get('hours'), 1))
+    limit = to_int(section.get('max'), 50)
+    if IS_WINDOWS:
+        query = f'*[System[(Level=1 or Level=2) and TimeCreated[timediff(@SystemTime) <= {hours * 3600000}]]]'
+        rc, out, err = Monitor.run_raw(['wevtutil', 'qe', 'System', f'/q:{query}', f'/c:{limit + 1}',
+                                        '/f:text', '/rd:true'], timeout=60)
+        if rc != 0:
+            return [f'Events: wevtutil falhou (rc={rc}): {(err or out)[:80]}']
+        count = out.count('Event[')
+    elif IS_LINUX:
+        rc, out, err = self.cmd('journalctl', ['--since', f'{hours} hours ago', '-p', 'err',
+                                               '--no-pager', '-q', '--output=cat'], privileged=True)
+        if rc != 0:
+            return []  # sem journal/permissão: RestartLoops/FailedUnits já cobrem; não duplicar ruído
+        count = len([line for line in out.splitlines() if line.strip()])
+    else:
+        return []
+    return [f'Eventos críticos/erro ({hours}h): {count} acima do limite {limit}'] if count > limit else []
+
+
+def _check_ping(self, section):
+    failures = []
+    for item in section.get('items') or []:
+        if not isinstance(item, dict) or not to_bool(item.get('enabled'), True):
+            continue
+        target = str(item.get('target') or item.get('host') or '').strip()
+        if not target:
+            continue
+        retries = max(1, to_int(item.get('retries'), 1))
+        pause = max(0, to_int(item.get('retry_pause_seconds'), 2))
+        ok, detail = False, ''
+        for attempt in range(retries):  # pausa/retries antes de declarar falha (OVER METRIC)
+            ok, detail = ping_once(target, item.get('timeout_seconds', 2))
+            if ok:
+                break
+            if attempt + 1 < retries and pause:
+                time.sleep(pause)
+        if not ok:
+            label = str(item.get('name') or target)
+            failures.append(f'Ping {label} ({target}) falhou após {retries} tentativa(s)' + (f': {detail}' if detail else ''))
+    return failures
+
+
+for _name, _fn in (('RAM', _check_ram), ('GPU', _check_gpu), ('Services', _check_services),
+                   ('Uptime', _check_uptime), ('Events', _check_events), ('Ping', _check_ping)):
+    setattr(Monitor, _fn.__name__, _fn)
+    CHECK_REGISTRY[_name] = _fn.__name__
+
+
+# ---------------------------------------------------------------- scheduler
+def scheduler_kind():
+    return 'schtasks' if IS_WINDOWS else 'launchd' if IS_MACOS else 'systemd'
+
+
+def _pythonw():
+    """pythonw.exe ao lado do python atual (sem console); '' se não houver."""
+    exe = Path(sys.executable)
+    for candidate in (exe.with_name('pythonw.exe'), shutil.which('pythonw') or ''):
+        if candidate and Path(candidate).is_file():
+            return str(candidate)
+    return ''
+
+
+def _hidden_launcher(config_dir: Path) -> Path:
+    """Fallback sem pythonw: VBS que roda o comando com janela oculta (0 = hidden)."""
+    launcher = config_dir / 'server-monitor-hidden.vbs'
+    command = f'""{sys.executable}"" ""{SCRIPT_PATH}"" check --config-dir ""{config_dir}""'
+    text = f'CreateObject("Wscript.Shell").Run "{command}", 0, False\n'
+    if not launcher.is_file() or launcher.read_text(encoding='utf-8', errors='replace') != text:
+        launcher.write_text(text, encoding='utf-8')
+    return launcher
+
+
+def _schtask_action(config_dir: Path):
+    """(executável, argumentos) da tarefa: pythonw (sem console) ou wscript+VBS oculto."""
+    pythonw = _pythonw()
+    if pythonw:
+        return pythonw, f'"{SCRIPT_PATH}" check --config-dir "{config_dir}"'
+    return 'wscript.exe', f'"{_hidden_launcher(config_dir)}"'
+
+
+def scheduler_facts(monitor):
+    """{'kind','name','enabled','active','detail'} — leitura, sem alterar nada."""
+    cfg = monitor.config.get('scheduler') or {}
+    if IS_WINDOWS:
+        name = str(cfg.get('task_name') or 'server-monitor')
+        rc, out, err = Monitor.run_raw(['schtasks', '/Query', '/TN', name, '/V', '/FO', 'LIST'], timeout=30)
+        if rc != 0:
+            return {'kind': 'schtasks', 'name': name, 'enabled': 'not-found', 'active': 'no',
+                    'detail': 'tarefa não registrada (rode: server-monitor install)'}
+        status = ''
+        action = ''
+        for line in out.splitlines():
+            if re.match(r'\s*Status\s*:', line):
+                status = line.split(':', 1)[1].strip()
+            if 'Task To Run' in line or 'Tarefa a ser executada' in line:
+                action = line.split(':', 1)[1].strip()
+        enabled = 'disabled' if status.lower().startswith(('disabled', 'desabilitada')) else 'enabled'
+        active = 'yes' if status.lower().startswith(('running', 'em execução', 'executando')) else 'no'
+        hidden = 'pythonw' in action.lower() or 'wscript' in action.lower()
+        return {'kind': 'schtasks', 'name': name, 'enabled': enabled, 'active': active,
+                'detail': f'status={status or "?"}; ação={action or "?"}; oculto={"sim" if hidden else "NÃO (pode piscar)"}'}
+    if IS_MACOS:
+        label = str(cfg.get('label') or 'com.iamnexa.server-monitor')
+        plist = Path.home() / 'Library' / 'LaunchAgents' / f'{label}.plist'
+        rc, out, _ = Monitor.run_raw(['launchctl', 'list', label], timeout=20)
+        if not plist.is_file():
+            return {'kind': 'launchd', 'name': label, 'enabled': 'not-found', 'active': 'no',
+                    'detail': f'{plist} ausente (rode: server-monitor install)'}
+        return {'kind': 'launchd', 'name': label,
+                'enabled': 'enabled' if rc == 0 else 'disabled',
+                'active': 'yes' if re.search(r'"PID"\s*=\s*\d+', out) else 'no',
+                'detail': str(plist)}
+    facts = timer_facts(monitor)
+    name = str(monitor.config['systemd'].get('unit_name') or 'server-monitor')
+    return {'kind': 'systemd', 'name': f'{name}.timer', 'enabled': facts['enabled'],
+            'active': facts['active'], 'detail': 'timer systemd'}
+
+
+def _xml(text):
+    return str(text).replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+
+
+def _install_windows(monitor) -> int:
+    cfg = monitor.config.get('scheduler') or {}
+    name = str(cfg.get('task_name') or 'server-monitor')
+    interval = int(max(MIN_INTERVAL_SECONDS, to_float(monitor.config.get('interval_seconds'), 124)))
+    exe, args = _schtask_action(monitor.config_dir)
+    # XML da tarefa: repetição a cada interval_seconds, Hidden=true, sem janela.
+    # (schtasks /Create via XML é o único jeito de gravar Hidden + repetição fina.)
+    start = (datetime.now() + timedelta(minutes=1)).strftime('%Y-%m-%dT%H:%M:%S')
+    xml = f'''<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>server-monitor health check (oculto, sem janela)</Description></RegistrationInfo>
+  <Triggers><TimeTrigger><Repetition><Interval>PT{interval}S</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition>
+  <StartBoundary>{start}</StartBoundary><Enabled>true</Enabled></TimeTrigger></Triggers>
+  <Principals><Principal id="Author"><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+  <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+  <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><AllowHardTerminate>true</AllowHardTerminate>
+  <StartWhenAvailable>true</StartWhenAvailable><RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+  <Hidden>true</Hidden><ExecutionTimeLimit>PT10M</ExecutionTimeLimit></Settings>
+  <Actions Context="Author"><Exec><Command>{_xml(exe)}</Command><Arguments>{_xml(args)}</Arguments>
+  <WorkingDirectory>{_xml(str(monitor.config_dir))}</WorkingDirectory></Exec></Actions>
+</Task>
+'''
+    xml_path = monitor.config_dir / 'server-monitor-task.xml'
+    xml_path.write_text(xml, encoding='utf-16')
+    rc, out, err = Monitor.run_raw(['schtasks', '/Create', '/TN', name, '/XML', str(xml_path), '/F'], timeout=60)
+    if rc != 0:
+        raise ConfigError(f'schtasks /Create falhou (rc={rc}): {(err or out)[:200]}')
+    shim = _install_shim(monitor)
+    pause = paused_state(monitor)
+    if pause:
+        Monitor.run_raw(['schtasks', '/Change', '/TN', name, '/DISABLE'], timeout=30)
+        print(f'aviso: o monitor está PAUSADO desde {pause.get("since") or "?"}; tarefa registrada mas DESABILITADA '
+              f'— para voltar: server-monitor start')
+    print(f'[OK] server-monitor {APP_VERSION} instalado (Windows): tarefa "{name}" a cada {interval}s, '
+          f'OCULTA ({"pythonw" if "pythonw" in exe else "wscript/VBS hidden"}, sem janela de terminal)')
+    print(f'     config: {monitor.config_dir} | shim: {shim} | log: {monitor.history_file}')
+    print('     teste: server-monitor help | show | status | check')
+    return EXIT_OK
+
+
+def _install_macos(monitor) -> int:
+    cfg = monitor.config.get('scheduler') or {}
+    label = str(cfg.get('label') or 'com.iamnexa.server-monitor')
+    interval = int(max(MIN_INTERVAL_SECONDS, to_float(monitor.config.get('interval_seconds'), 124)))
+    plist_dir = Path.home() / 'Library' / 'LaunchAgents'
+    plist_dir.mkdir(parents=True, exist_ok=True)
+    plist = plist_dir / f'{label}.plist'
+    log = monitor.log_dir / 'launchd.log'
+    text = f'''<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>{label}</string>
+  <key>ProgramArguments</key><array><string>{sys.executable}</string><string>{SCRIPT_PATH}</string>
+  <string>check</string><string>--config-dir</string><string>{monitor.config_dir}</string></array>
+  <key>StartInterval</key><integer>{interval}</integer>
+  <key>RunAtLoad</key><true/>
+  <key>StandardOutPath</key><string>{log}</string>
+  <key>StandardErrorPath</key><string>{log}</string>
+</dict></plist>
+'''
+    changed = not plist.is_file() or plist.read_text(encoding='utf-8', errors='replace') != text
+    if changed:
+        plist.write_text(text, encoding='utf-8')
+    uid = os.getuid() if hasattr(os, 'getuid') else 0
+    Monitor.run_raw(['launchctl', 'bootout', f'gui/{uid}/{label}'], timeout=30)
+    if not paused_state(monitor):
+        rc, out, err = Monitor.run_raw(['launchctl', 'bootstrap', f'gui/{uid}', str(plist)], timeout=30)
+        if rc != 0:
+            rc, out, err = Monitor.run_raw(['launchctl', 'load', '-w', str(plist)], timeout=30)
+        if rc != 0:
+            raise ConfigError(f'launchctl falhou (rc={rc}): {(err or out)[:200]}')
+    shim = _install_shim(monitor)
+    print(f'[OK] server-monitor {APP_VERSION} instalado (macOS): LaunchAgent {label} a cada {interval}s')
+    print(f'     config: {monitor.config_dir} | shim: {shim} | log: {monitor.history_file}')
+    return EXIT_OK
+
+
+def _install_shim(monitor) -> str:
+    """Comando `server-monitor` chamável de qualquer terminal (padrão do dono)."""
+    if IS_WINDOWS:
+        bin_dir = monitor.config_dir / 'bin'
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        bat = bin_dir / 'server-monitor.bat'
+        bat.write_text('@echo off\r\nrem server-monitor — shim (gerado pelo install; idempotente)\r\n'
+                       f'python "{SCRIPT_PATH}" --config-dir "{monitor.config_dir}" %*\r\n'
+                       'exit /b %ERRORLEVEL%\r\n', encoding='utf-8')
+        # PATH do usuário via registro (sem janela): só acrescenta se faltar
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, 'Environment', 0,
+                                winreg.KEY_READ | winreg.KEY_WRITE) as key:
+                try:
+                    current, kind = winreg.QueryValueEx(key, 'Path')
+                except OSError:
+                    current, kind = '', winreg.REG_EXPAND_SZ
+                parts = [p for p in str(current).split(';') if p]
+                if str(bin_dir) not in parts:
+                    winreg.SetValueEx(key, 'Path', 0, kind, ';'.join(parts + [str(bin_dir)]))
+                    print(f'     PATH do usuário: + {bin_dir} (vale para terminais novos)')
+        except Exception as exc:
+            print(f'aviso: não consegui ajustar o PATH do usuário ({exc}); adicione {bin_dir} manualmente')
+        return str(bat)
+    bin_dir = Path.home() / '.local' / 'bin'
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    shim = bin_dir / 'server-monitor'
+    shim.write_text('#!/bin/sh\n# server-monitor — shim (gerado pelo install; idempotente)\n'
+                    f'exec "{sys.executable}" "{SCRIPT_PATH}" --config-dir "{monitor.config_dir}" "$@"\n',
+                    encoding='utf-8')
+    shim.chmod(0o755)
+    return str(shim)
+
+
+def install_platform(monitor) -> int:
+    """install fora do Linux (no Linux o systemd continua sendo o caminho)."""
+    return _install_windows(monitor) if IS_WINDOWS else _install_macos(monitor)
+
+
+def _pause_record(monitor, reason=''):
+    agora = monitor.now()
+    monitor.write_json(monitor.state_files['pause'],
+                       {'since_ts': int(time.time()), 'since': agora.isoformat(),
+                        'reason': str(reason or '')[:200], 'until_ts': 0, 'until': '', 'mode': 'disable'})
+
+
+def _resume_record(monitor):
+    registro = monitor.read_json(monitor.state_files['pause'], {})
+    if isinstance(registro, dict) and to_int(registro.get('since_ts'), 0) and not to_int(registro.get('resumed_ts'), 0):
+        monitor.write_json(monitor.state_files['pause'],
+                           dict(registro, resumed_ts=int(time.time()), resumed=monitor.now().isoformat()))
+
+
+def scheduler_control(monitor, action, args=None) -> int:
+    """start/stop/restart fora do Linux. start=habilita+dispara 1 ciclo;
+    stop=pausa (desabilita, sobrevive a reboot); restart=1 ciclo agora."""
+    cfg = monitor.config.get('scheduler') or {}
+    if IS_WINDOWS:
+        name = str(cfg.get('task_name') or 'server-monitor')
+        if action == 'stop':
+            Monitor.run_raw(['schtasks', '/End', '/TN', name], timeout=30)
+            rc, out, err = Monitor.run_raw(['schtasks', '/Change', '/TN', name, '/DISABLE'], timeout=30)
+            if rc != 0:
+                print(f'Erro ao desabilitar a tarefa "{name}": {(err or out)[:160]}', file=sys.stderr)
+                return EXIT_FAIL
+            _pause_record(monitor, getattr(args, 'motivo', '') if args else '')
+            print(f'server-monitor pausado: tarefa "{name}" desabilitada (sobrevive a reboot). '
+                  'Para voltar: server-monitor start')
+            return EXIT_OK
+        if action == 'start':
+            rc, out, err = Monitor.run_raw(['schtasks', '/Change', '/TN', name, '/ENABLE'], timeout=30)
+            if rc != 0:
+                print(f'Erro ao habilitar a tarefa "{name}" (já rodou install?): {(err or out)[:160]}', file=sys.stderr)
+                return EXIT_FAIL
+            _resume_record(monitor)
+            rc, out, err = Monitor.run_raw(['schtasks', '/Run', '/TN', name], timeout=30)
+            print(f'server-monitor ligado: tarefa "{name}" habilitada' +
+                  (' e um ciclo disparado agora (oculto).' if rc == 0 else f'; disparo imediato falhou: {(err or out)[:120]}'))
+            return EXIT_OK if rc == 0 else EXIT_FAIL
+        # restart: ciclo agora, em primeiro plano, para o operador ver o resultado
+        print('disparando um ciclo agora (restart)...')
+        return monitor.run()
+    if IS_MACOS:
+        label = str(cfg.get('label') or 'com.iamnexa.server-monitor')
+        uid = os.getuid() if hasattr(os, 'getuid') else 0
+        plist = Path.home() / 'Library' / 'LaunchAgents' / f'{label}.plist'
+        if action == 'stop':
+            Monitor.run_raw(['launchctl', 'bootout', f'gui/{uid}/{label}'], timeout=30)
+            _pause_record(monitor, getattr(args, 'motivo', '') if args else '')
+            print(f'server-monitor pausado: LaunchAgent {label} descarregado. Para voltar: server-monitor start')
+            return EXIT_OK
+        if action == 'start':
+            rc, out, err = Monitor.run_raw(['launchctl', 'bootstrap', f'gui/{uid}', str(plist)], timeout=30)
+            if rc != 0:
+                rc, out, err = Monitor.run_raw(['launchctl', 'kickstart', f'gui/{uid}/{label}'], timeout=30)
+            if rc != 0:
+                print(f'Erro ao carregar {label} (já rodou install?): {(err or out)[:160]}', file=sys.stderr)
+                return EXIT_FAIL
+            _resume_record(monitor)
+            print(f'server-monitor ligado: LaunchAgent {label} ativo.')
+            return EXIT_OK
+        print('disparando um ciclo agora (restart)...')
+        return monitor.run()
+    return EXIT_FAIL
+
+
+def status_platform(config_dir: Path) -> int:
+    """status fora do Linux: scheduler + último ciclo + contagem OK/falha."""
+    config, declared, _ = build_config(config_dir)
+    errors, avisos = validate_config(config, config_dir / TOKENS_FILE, declared)
+    monitor = Monitor(config, config_dir)
+    facts = scheduler_facts(monitor)
+    print(f'{TOOL_NAME} {APP_VERSION} | {monitor.host_label} | {platform.system()} | config: {config_dir}')
+    print(f'scheduler ({facts["kind"]}) {facts["name"]}: {facts["enabled"]}'
+          + (', executando agora' if facts['active'] == 'yes' else '') + f' | {facts["detail"]}')
+    pause = paused_state(monitor)
+    if pause:
+        print(f'pausado desde {pause.get("since")}' + (f' (motivo: {pause.get("reason")})' if pause.get('reason') else '')
+              + '; para voltar: server-monitor start')
+    last = monitor.read_json(monitor.state_files['last_run'], {})
+    if isinstance(last, dict) and last.get('ended'):
+        print(f'último ciclo: {last.get("ended")} {last.get("status")}'
+              + (f' | {last.get("first_failure")}' if last.get('first_failure') else ''))
+    else:
+        print('último ciclo: desconhecido (dispare um: server-monitor restart)')
+    ok_count, fail_count = history_counts(monitor)
+    print(f'histórico: {ok_count} OK / {fail_count} falha(s) em {monitor.history_file}')
+    print('configuração: ' + (f'INVÁLIDA ({len(errors)} erro(s)); rode validate' if errors
+                               else 'válida' + (f' ({len(avisos)} aviso(s))' if avisos else '')))
+    saudavel = (facts['enabled'] == 'enabled' and not pause and not errors
+                and isinstance(last, dict) and last.get('status') == 'OK')
+    print('situação: ' + ('SAUDÁVEL' if saudavel else 'PRECISA DE ATENÇÃO'))
+    return EXIT_CONFIG if errors else EXIT_OK if saudavel else EXIT_FAIL
+
+
+def history_counts(monitor):
+    """(OK, falhas) contados nas linhas do histórico (palavras de metrics.words)."""
+    words = monitor.config['metrics']['words']
+    ok = fail = 0
+    for line in monitor.read_lines(monitor.history_file):
+        plain = re.sub(r'\x1b\[[0-9;]*m', '', line)
+        if re.search(rf'\b{re.escape(str(words["fail"]))}\b', plain):
+            fail += 1
+        elif re.search(rf'\b{re.escape(str(words["ok"]))}\b', plain):
+            ok += 1
+    return ok, fail
+
+
+# ---------------------------------------------------------------- migração Win
+def migrate_legacy_windows_settings(config_dir: Path) -> bool:
+    """settings.json do porte Windows antigo (win-0.2.x: só host/interval/checks
+    com RAM/GPU/Services/Events/Uptime) -> formato unificado, preservando
+    thresholds e enabled. Backup em settings.win-legacy.json. Idempotente:
+    formato já unificado (tem telegram/paths) não é tocado."""
+    path = config_dir / SETTINGS_FILE
+    if not path.is_file():
+        return False
+    try:
+        data = json.loads(strip_jsonc(path.read_text(encoding='utf-8', errors='replace')))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(data, dict) or 'telegram' in data or 'paths' in data:
+        return False
+    checks = data.get('checks') if isinstance(data.get('checks'), dict) else {}
+    if not checks:
+        return False
+    backup = config_dir / 'settings.win-legacy.json'
+    if not backup.is_file():
+        backup.write_text(path.read_text(encoding='utf-8', errors='replace'), encoding='utf-8')
+    new_checks = {}
+    for name, section in checks.items():
+        if not isinstance(section, dict):
+            continue
+        section = dict(section)
+        if name == 'CPU':
+            section['rules'] = [dict(rule, repeat=rule.get('repeat', 3), every_seconds=rule.get('every_seconds', 5))
+                                if isinstance(rule, dict) else rule for rule in section.get('rules') or []]
+        if name == 'Ports':
+            section.setdefault('strict_listeners', False)  # Windows: só mandatory/forbidden
+        new_checks[name] = section
+    migrated = {'host': data.get('host') or {'label': ''},
+                'interval_seconds': data.get('interval_seconds', 124),
+                'checks': new_checks,
+                'telegram': {'enabled': False},
+                'terminal_notify': {'enabled': False}}
+    write_json_file(path, migrated, FILE_MODE)
+    print(f'settings.json migrado do formato Windows antigo (backup: {backup.name}); '
+          'thresholds e checks ativos preservados — confira com: server-monitor show')
+    return True
+
+
+# ---------------------------------------------------------------- show
+CHECK_HELP = {
+    'SystemD': 'serviços systemd (Linux) pelo estado esperado; override: item "enabled": false',
+    'Services': 'serviços do SO (Windows: sc; macOS: launchctl; Linux: systemctl); override por item',
+    'Ports': 'portas escutando: mandatory=forbidden/allowed; strict_listeners=true falha em listener inesperado',
+    'CPU': 'OVER METRIC: falha só após "repeat" amostras seguidas acima de max_percent, uma a cada every_seconds (pausa/retries)',
+    'RAM': 'OVER METRIC: % de RAM usada acima de max_percent',
+    'GPU': 'load/VRAM/temperatura via nvidia-smi; limites max_util_percent/max_vram_percent/max_temp_c (0=ignora)',
+    'Disk': 'espaço livre mínimo; override individual por caminho: {"path": "...", "min_free_gb": N}',
+    'HTTP': 'HTTP(S) com ok_codes; override por item ("enabled": false)',
+    'Ping': 'ping com retries e retry_pause_seconds antes de declarar falha; override por item',
+    'Custom': 'avulsos: type http|ping|path|command; override por item',
+    'UFW': 'regras esperadas no ufw (Linux)',
+    'DuplicateProcesses': 'máximo de instâncias por processo',
+    'RestartLoops': 'restart loop de serviços systemd por janela (Linux)',
+    'FailedUnits': 'unidades systemd em failed (Linux)',
+    'Events': 'eventos críticos/erro recentes (Windows: System; Linux: journal)',
+    'Uptime': 'uptime acima de max_days = reboot pendente',
+    'Databases': 'MySQL/MariaDB: conectividade, queries com limite e auto-restart (retries em auto_restart)',
+}
+
+
+def cmd_show(config_dir: Path, reveal=False, json_only=False) -> int:
+    """show: settings atuais + onde alterar + possibilidades/thresholds +
+    pausa/retries antes de OVER METRIC + overrides + log + destino dos
+    alertas + contagem OK/falha + GPU load/VRAM + ping — e o JSON efetivo."""
+    try:
+        config, warnings = load_config(config_dir, with_warnings=True)
+    except ConfigError as exc:
+        config, warnings, _ = build_config(config_dir, strict=False)
+        warnings = [str(exc)] + [w for w in warnings if w not in str(exc)]
+        print('aviso: configuração inválida; mostrando mesmo assim', file=sys.stderr)
+    for warning in warnings:
+        print(f'aviso: {warning}', file=sys.stderr)
+    if json_only:
+        print(json.dumps(config if reveal else mask_secrets(config), indent=2, ensure_ascii=False))
+        return EXIT_OK
+    monitor = Monitor(config, config_dir)
+    facts = scheduler_facts(monitor)
+    print(f'== server-monitor {APP_VERSION} | {monitor.host_label} | {platform.system()} {platform.release()} ==')
+    print(f'ONDE ALTERAR: comportamento em {config_dir / SETTINGS_FILE}')
+    print(f'              credenciais em  {config_dir / TOKENS_FILE} (nunca em settings.json)')
+    print(f'              depois de editar: server-monitor validate && server-monitor restart')
+    print(f'intervalo: {config.get("interval_seconds")}s entre ciclos | scheduler ({facts["kind"]}) '
+          f'{facts["name"]}: {facts["enabled"]} — {facts["detail"]}')
+    print(f'LOG/HISTÓRICO: {monitor.history_file}')
+    ok_count, fail_count = history_counts(monitor)
+    last = monitor.read_json(monitor.state_files['last_run'], {})
+    print(f'CONTAGEM: {ok_count} OK / {fail_count} falha(s) no histórico'
+          + (f' | último ciclo: {last.get("ended")} {last.get("status")}' if isinstance(last, dict) and last.get('ended') else ' | nenhum ciclo registrado ainda'))
+    tg = config['telegram']
+    destino = []
+    if to_bool(tg.get('enabled'), True):
+        destino.append('Telegram' + ('' if tg.get('token') and tg.get('chat_id') else ' (SEM token/chat_id em tokens.json: nada sai)'))
+    if to_bool(config['terminal_notify'].get('enabled'), True):
+        destino.append('terminal (wall)' if IS_LINUX else 'notificação local')
+    destino.append(f'histórico em {monitor.history_file}')
+    print(f'DESTINO DOS ALERTAS: {" + ".join(destino)}')
+    print(f'  pausa entre alertas da mesma falha: telegram.alert_min_seconds={tg.get("alert_min_seconds", 0)}s '
+          f'(0=a cada ciclo) | status OK periódico: send_every={tg.get("send_every", 0)} '
+          f'(0=desligado, N=a cada N ciclos, -1=só com avisos)')
+    print('CHECKS (atual -> possibilidades; override individual = "enabled": false no item/regra, '
+          'ou threshold próprio onde indicado):')
+    for name, section in config['checks'].items():
+        if not isinstance(section, dict):
+            continue
+        on = to_bool(section.get('enabled'), False)
+        resumo = {k: v for k, v in section.items() if k != 'enabled'}
+        print(f'  [{"ON " if on else "off"}] {name}: {json.dumps(resumo, ensure_ascii=False, default=str)[:220]}')
+        print(f'        {CHECK_HELP.get(name, "")}')
+    gpus = probe_gpu()
+    if gpus:
+        for i, gpu in enumerate(gpus):
+            vram_pct = 100.0 * gpu['mem_used_mb'] / gpu['mem_total_mb'] if gpu['mem_total_mb'] else 0
+            print(f'GPU{i} AGORA: load {gpu["util"]:.0f}% | VRAM {gpu["mem_used_mb"]:.0f}/{gpu["mem_total_mb"]:.0f}MB '
+                  f'({vram_pct:.0f}%) | {gpu["temp_c"]:.0f}C')
+    else:
+        print('GPU AGORA: nenhuma via nvidia-smi (sem GPU NVIDIA/driver, ou nvidia-smi fora do PATH)')
+    ram = probe_ram()
+    if ram['used_pct'] is not None:
+        print(f'RAM AGORA: {ram["used_pct"]:.0f}% usada | {ram["avail_gb"]:.1f}GB disponíveis')
+    ping_items = [i for i in (config['checks'].get('Ping', {}).get('items') or []) if isinstance(i, dict)]
+    ping_items += [{'name': i.get('name'), 'target': i.get('target')} for i in
+                   (config['checks'].get('Custom', {}).get('items') or [])
+                   if isinstance(i, dict) and str(i.get('type')).lower() == 'ping']
+    if ping_items:
+        for item in ping_items:
+            target = str(item.get('target') or item.get('host') or '')
+            if target:
+                ok, detail = ping_once(target, item.get('timeout_seconds', 2))
+                print(f'PING {item.get("name") or target} ({target}): {"OK " + detail if ok else "FALHOU " + detail}')
+    else:
+        print('PING: nenhum alvo configurado (checks.Ping.items ou checks.Custom type=ping); '
+              'ex.: {"name": "gateway", "target": "192.0.2.1", "retries": 3, "retry_pause_seconds": 2}')
+    print('== configuração efetiva (JSON, segredos mascarados; --json = só isto) ==')
+    print(json.dumps(config if reveal else mask_secrets(config), indent=2, ensure_ascii=False))
+    return EXIT_OK
+
+
+# ---------------------------------------------------------------- update
+def _version_tuple(text):
+    m = re.search(r'(\d+)\.(\d+)(?:\.(\d+))?', str(text or ''))
+    return tuple(int(x or 0) for x in m.groups()) if m else (0, 0, 0)
+
+
+def cmd_update(config_dir: Path, check_only=False) -> int:
+    """update: compara com a última release do GitHub; se houver versão nova,
+    baixa server-monitor.py do asset, confere o SHA-256, roda o selftest do
+    candidato e só então troca o programa (settings/tokens intactos) e
+    reinstala o scheduler. Sem rede/sem release: diz e não altera nada."""
+    repo = 'iamnexa-us/server-monitor'
+    try:
+        config = load_config(config_dir)
+        repo = str((config.get('update') or {}).get('repo') or repo)
+    except Exception:
+        pass
+    api = f'https://api.github.com/repos/{repo}/releases/latest'
+    try:
+        request = Request(api, headers={'User-Agent': f'server-monitor/{APP_VERSION}',
+                                        'Accept': 'application/vnd.github+json'})
+        with urlopen(request, timeout=20) as response:
+            release = json.loads(response.read().decode('utf-8', 'replace'))
+    except Exception as exc:
+        print(f'update: GitHub inacessível ({exc}); versão local mantida: {APP_VERSION}. Nada alterado.')
+        return EXIT_FAIL
+    tag = str(release.get('tag_name') or '')
+    print(f'update: local {APP_VERSION} | última release {tag or "?"} ({release.get("html_url", "")})')
+    if _version_tuple(tag) <= _version_tuple(APP_VERSION):
+        print('update: já está na versão atual.')
+        return EXIT_OK
+    if check_only:
+        print('update: há versão nova (rode "server-monitor update" para aplicar).')
+        return 10
+    assets = {a.get('name'): a.get('browser_download_url') for a in release.get('assets') or []}
+    if 'server-monitor.py' not in assets:
+        print('update: release sem asset server-monitor.py; nada alterado.', file=sys.stderr)
+        return EXIT_FAIL
+    def download(url):
+        req = Request(url, headers={'User-Agent': f'server-monitor/{APP_VERSION}'})
+        with urlopen(req, timeout=60) as response:
+            return response.read()
+    try:
+        payload = download(assets['server-monitor.py'])
+        if 'SHA256SUMS' in assets:
+            sums = download(assets['SHA256SUMS']).decode('utf-8', 'replace')
+            expected = next((line.split()[0] for line in sums.splitlines()
+                             if line.strip().endswith('server-monitor.py')), '')
+            actual = hashlib.sha256(payload).hexdigest()
+            if expected and actual != expected:
+                print(f'update: SHA-256 não confere (esperado {expected[:12]}…, veio {actual[:12]}…); nada alterado.',
+                      file=sys.stderr)
+                return EXIT_FAIL
+            print('update: SHA-256 do asset confere.')
+    except Exception as exc:
+        print(f'update: download falhou ({exc}); nada alterado.', file=sys.stderr)
+        return EXIT_FAIL
+    with tempfile.TemporaryDirectory(prefix='server-monitor-update-') as tmp:
+        candidate = Path(tmp) / 'server-monitor.py'
+        candidate.write_bytes(payload)
+        rc, out, err = Monitor.run_raw([sys.executable, str(candidate), 'selftest'], timeout=120)
+        if rc != 0:
+            print(f'update: selftest do candidato falhou (rc={rc}); versão atual mantida.\n{(out or err)[-400:]}',
+                  file=sys.stderr)
+            return EXIT_FAIL
+    backup = SCRIPT_PATH.with_name(f'server-monitor-{APP_VERSION}.py.bak')
+    try:
+        shutil.copy2(SCRIPT_PATH, backup)
+        fd, tmp_name = tempfile.mkstemp(prefix='.server-monitor.', dir=SCRIPT_PATH.parent)
+        with os.fdopen(fd, 'wb') as handle:
+            handle.write(payload)
+        os.replace(tmp_name, SCRIPT_PATH)
+    except OSError as exc:
+        print(f'update: sem permissão para trocar {SCRIPT_PATH} ({exc}); '
+              f'rode com sudo (Linux) ou reinstale pelo instalador de uma linha.', file=sys.stderr)
+        return EXIT_FAIL
+    print(f'update: {APP_VERSION} -> {tag} aplicado (backup: {backup.name}); reinstalando o scheduler...')
+    rc, out, err = Monitor.run_raw([sys.executable, str(SCRIPT_PATH), '--config-dir', str(config_dir), 'install'],
+                                   timeout=180)
+    print((out or err).strip())
+    return EXIT_OK if rc == 0 else EXIT_FAIL
+
+
+# ============================================================================
 # CLI
 # ============================================================================
 def build_parser() -> argparse.ArgumentParser:
@@ -5798,8 +6817,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--config-dir', default=None, help=help_dir)
     parser.add_argument('--version', action='version', version=f'{TOOL_NAME} {APP_VERSION}')
     sub = parser.add_subparsers(dest='command', required=True)
-    run = sub.add_parser('run', parents=[common], help='executa os checks uma vez')
-    run.add_argument('--force-send', action='store_true', help='força o envio do status OK')
+    for _nome in ('run', 'check'):
+        run = sub.add_parser(_nome, parents=[common], help='executa os checks uma vez (check = run)')
+        run.add_argument('--force-send', action='store_true', help='força o envio do status OK')
+    upd = sub.add_parser('update', parents=[common], help='atualiza a partir da última release do GitHub')
+    upd.add_argument('--check-only', action='store_true', help='só compara a versão (rc=10 se houver nova)')
     inst = sub.add_parser('install', parents=[common], help='cria settings.json/tokens.json (se ausentes) e o timer systemd')
     inst.add_argument('--config-only', action='store_true', help='só cria settings.json/tokens.json a partir do modelo (sem o timer)')
     unl = sub.add_parser('uninstall', parents=[common], help='remove o timer e as unidades systemd (mantém settings.json/tokens.json)')
@@ -5807,6 +6829,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser('validate', parents=[common], help='valida a configuração')
     show = sub.add_parser('show', parents=[common], help='mostra a configuração efetiva')
     show.add_argument('--reveal-secrets', action='store_true', help='mostra as credenciais')
+    show.add_argument('--json', action='store_true', help='só o JSON da configuração efetiva')
     sub.add_parser('ensure', parents=[common], help='move credenciais de settings.json para tokens.json')
     discover = sub.add_parser('discover', parents=[common], help='lista regras de Ports a partir das portas atuais')
     discover.add_argument('--write', action='store_true', help='grava as regras em settings.json')
@@ -5842,7 +6865,10 @@ def main(argv=None) -> int:
     try:
         config_dir = resolve_config_dir(args.config_dir)
         pin_sudo_user(config_dir)   # (v0.58) antes de construir qualquer Monitor: o "~" de TODO comando já expande para a home do dono da config
+        if args.command == 'update':
+            return cmd_update(config_dir, check_only=getattr(args, 'check_only', False))
         if args.command == 'install':
+            migrate_legacy_windows_settings(config_dir)
             for path in create_config_files(config_dir):
                 print(f'Criado: {path}')
             if getattr(args, 'config_only', False):
@@ -5867,7 +6893,7 @@ def main(argv=None) -> int:
             return cmd_migrate(config_dir, args)
         if args.command == 'selftest':
             return cmd_selftest()
-        if args.command == 'run':
+        if args.command in ('run', 'check'):
             config, runtime_warnings = load_config(config_dir, with_warnings=True)
             monitor = Monitor(config, config_dir)
             monitor.warnings = list(runtime_warnings)
@@ -5877,16 +6903,7 @@ def main(argv=None) -> int:
                     Monitor.remove(marker)
             return code
         if args.command == 'show':
-            try:
-                config, warnings = load_config(config_dir, with_warnings=True)
-            except ConfigError as exc:
-                config, warnings, _ = build_config(config_dir, strict=False)
-                warnings = [str(exc)] + [w for w in warnings if w not in str(exc)]
-                print(f'aviso: configuração inválida; mostrando mesmo assim', file=sys.stderr)
-            for warning in warnings:
-                print(f'aviso: {warning}', file=sys.stderr)
-            print(json.dumps(config if args.reveal_secrets else mask_secrets(config), indent=2, ensure_ascii=False))
-            return EXIT_OK
+            return cmd_show(config_dir, reveal=args.reveal_secrets, json_only=getattr(args, 'json', False))
         if args.command == 'restarts':
             return cmd_restarts(Monitor(load_config(config_dir), config_dir))
         monitor = Monitor(load_config(config_dir), config_dir)
@@ -5915,14 +6932,14 @@ def main(argv=None) -> int:
     except ConfigError as exc:
         message = mask_secrets(f'Erro de configuração do monitor em {socket.gethostname().split(".")[0]}: {exc}')
         print(message, file=sys.stderr)
-        if config_dir is not None and args.command in ('run', 'install'):
+        if config_dir is not None and args.command in ('run', 'check', 'install'):
             notify_without_config(config_dir, message)
         return EXIT_CONFIG
     except Exception:
         buffer = io.StringIO()
         traceback.print_exc(file=buffer)
         print(buffer.getvalue(), file=sys.stderr)
-        if config_dir is not None and args.command == 'run':
+        if config_dir is not None and args.command in ('run', 'check'):
             notify_without_config(config_dir, mask_secrets('Falha interna do monitor em ' + socket.gethostname().split('.')[0] + ':\n' + buffer.getvalue()[-1500:]))
         return EXIT_FAIL
 
