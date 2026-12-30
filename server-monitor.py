@@ -78,7 +78,7 @@ except ImportError:  # Python < 3.9
     ZoneInfo = None
 
 SCRIPT_PATH = Path(__file__).resolve()
-APP_VERSION = 'v0.63.3'  # sincronizado com o arquivo VERSION do repositório (install.sh confere)
+APP_VERSION = 'v0.63.4'  # sincronizado com o arquivo VERSION do repositório (install.sh confere)
 # UM código para Windows/Linux/macOS: o núcleo é idêntico; só os adaptadores
 # (seção ADAPTADORES DE PLATAFORMA, no fim) conhecem o SO.
 OS_NAME = platform.system()  # 'Windows' | 'Linux' | 'Darwin'
@@ -4322,7 +4322,7 @@ def paused_state(monitor) -> dict:
 
 def need_privilege(monitor, command: str) -> bool:
     """pause/resume/restart mexem no systemd: root ou sudo_command configurado. Sem um nem outro, explica e devolve False."""
-    if not IS_LINUX or euid() == 0 or str(monitor.config.get('sudo_command') or '').strip():
+    if (not IS_LINUX and not _SELFTEST_MODE) or euid() == 0 or str(monitor.config.get('sudo_command') or '').strip():
         return True
     print(f'"{command}" precisa de root: rode "sudo {TOOL_NAME} {command}"', file=sys.stderr)
     return False

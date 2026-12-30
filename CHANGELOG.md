@@ -48,3 +48,7 @@
 
 - Last two Windows selftest failures fixed (`os.geteuid` in a test, the
   Linux-only `wall` channel test skipped off Linux).
+
+## v0.63.4
+
+- `need_privilege` behaves as Linux inside the selftest (mocked systemd).
