@@ -43,3 +43,8 @@
   selftest uses the original template defaults and skips the remaining
   Linux-only tests off Linux. Installers download from the release asset
   (no raw CDN cache).
+
+## v0.63.3 — Windows selftest 28/28
+
+- Last two Windows selftest failures fixed (`os.geteuid` in a test, the
+  Linux-only `wall` channel test skipped off Linux).

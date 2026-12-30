@@ -78,7 +78,7 @@ except ImportError:  # Python < 3.9
     ZoneInfo = None
 
 SCRIPT_PATH = Path(__file__).resolve()
-APP_VERSION = 'v0.63.2'  # sincronizado com o arquivo VERSION do repositório (install.sh confere)
+APP_VERSION = 'v0.63.3'  # sincronizado com o arquivo VERSION do repositório (install.sh confere)
 # UM código para Windows/Linux/macOS: o núcleo é idêntico; só os adaptadores
 # (seção ADAPTADORES DE PLATAFORMA, no fim) conhecem o SO.
 OS_NAME = platform.system()  # 'Windows' | 'Linux' | 'Darwin'
@@ -5982,7 +5982,7 @@ def cmd_selftest() -> int:
                 assert cmd_restart(monitor) == EXIT_OK
             assert 'pausado' in saida_r.getvalue(), saida_r.getvalue()
             monitor.remove(monitor.state_files['pause'])
-            if os.geteuid() != 0:   # sem root e sem sudo_command: explica em vez de tentar
+            if euid() != 0:   # sem root e sem sudo_command: explica em vez de tentar
                 monitor.config['sudo_command'] = ''; chamadas.clear()
                 erros = io.StringIO()
                 with contextlib.redirect_stderr(erros):
@@ -6013,7 +6013,7 @@ def cmd_selftest() -> int:
                   'heuristic_candidates', 'migrate_state_roundtrip', 'timer_notes',
                   'unreadable_config_dir', 'uninstall_needs_registry', 'write_only_if_changed',
                   'install_repeated_writes_nothing_and_respects_pause', 'record_prune_per_config',
-                  'pinned_home_user_stable', 'restarts_report_errors'}
+                  'pinned_home_user_stable', 'restarts_report_errors', 'terminal_channel_config'}
     failures = 0
     for fn in tests:
         if not IS_LINUX and fn.__name__ in linux_only:
