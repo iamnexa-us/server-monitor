@@ -52,3 +52,8 @@
 ## v0.63.4
 
 - `need_privilege` behaves as Linux inside the selftest (mocked systemd).
+
+## v0.63.5
+
+- Windows cp1252 console no longer crashes `show` JSON (stdout/stderr
+  reconfigured to UTF-8 with replacement).

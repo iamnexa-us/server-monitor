@@ -5,7 +5,7 @@ spec = importlib.util.spec_from_file_location('sm', pathlib.Path(__file__).paren
 sm = importlib.util.module_from_spec(spec); spec.loader.exec_module(sm)
 
 def test_version_and_registry():
-    assert sm.APP_VERSION == 'v0.63.4'
+    assert sm.APP_VERSION == 'v0.63.5'
     for name in ('RAM', 'GPU', 'Services', 'Uptime', 'Events', 'Ping', 'CPU', 'Ports'):
         assert name in sm.CHECK_REGISTRY, name
         assert name in sm.get_defaults()['checks'], name

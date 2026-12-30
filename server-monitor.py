@@ -78,7 +78,7 @@ except ImportError:  # Python < 3.9
     ZoneInfo = None
 
 SCRIPT_PATH = Path(__file__).resolve()
-APP_VERSION = 'v0.63.4'  # sincronizado com o arquivo VERSION do repositório (install.sh confere)
+APP_VERSION = 'v0.63.5'  # sincronizado com o arquivo VERSION do repositório (install.sh confere)
 # UM código para Windows/Linux/macOS: o núcleo é idêntico; só os adaptadores
 # (seção ADAPTADORES DE PLATAFORMA, no fim) conhecem o SO.
 OS_NAME = platform.system()  # 'Windows' | 'Linux' | 'Darwin'
@@ -6866,6 +6866,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv=None) -> int:
+    for _stream in (sys.stdout, sys.stderr):   # console Windows cp1252 nao quebra com emoji/acentos
+        try:
+            _stream.reconfigure(encoding='utf-8', errors='replace')
+        except Exception:
+            pass
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.command == 'help':   # antes de resolver a configuração: help nunca depende dela
